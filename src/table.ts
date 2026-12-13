@@ -1,0 +1,429 @@
+/* Tabletop state for 4-player Commander / Pauper Commander. Hybrid automation: mechanical actions only,
+   card effects are resolved by the players. Bots play their decks with simple heuristics. */
+import { type CardDef, type Color, COLORS, type Cost, type KW, cmc, findCard, commanderDeck } from './cards'
+
+export type Fmt = 'edh' | 'pdh'
+export const FMT: Record<Fmt, { name: string; life: number; cmd: number }> = {
+  edh: { name: 'Commander', life: 40, cmd: 21 },
+  pdh: { name: 'Pauper Commander', life: 30, cmd: 16 },
+}
+export type PhaseT = 'untap' | 'upkeep' | 'draw' | 'main1' | 'combat' | 'main2' | 'end'
+export const PH: PhaseT[] = ['untap', 'upkeep', 'draw', 'main1', 'combat', 'main2', 'end']
+export const PH_IT: Record<PhaseT, string> = { untap: 'Stappo', upkeep: 'Mantenimento', draw: 'Acquisizione', main1: 'Principale 1', combat: 'Combattimento', main2: 'Principale 2', end: 'Finale' }
+export type BotProfile = 'goldfish' | 'active' | 'interactive'
+export const BOT_IT: Record<BotProfile, string> = { goldfish: 'Goldfish', active: 'Attivo', interactive: 'Interattivo' }
+
+export interface Perm {
+  uid: number; name: string; tapped: boolean; sick: boolean; p1: number; dmg: number
+  token?: { name: string; p: number; t: number; kw: KW[] }; cmd?: boolean
+  atk?: number      // target seat while attacking
+  blk?: number      // uid of the attacker it blocks
+}
+export interface CmdSlot { name: string; zone: boolean; casts: number }
+export interface Seat {
+  name: string; kind: 'human' | 'bot' | 'off'; owner: string | null
+  life: number; poison: number; cmds: CmdSlot[]; cmdDmg: Record<string, number>
+  lib: string[]; hand: string[]; bf: Perm[]; gy: string[]; ex: string[]
+  landPlayed: boolean; profile: BotProfile; lost: boolean; deck: string; mull: number; ready: boolean
+}
+export interface LogE { t: number; s: number | null; k: 'phase' | 'cast' | 'combat' | 'life' | 'zone' | 'bot' | 'info' | 'undo'; m: string }
+export interface Table {
+  v: number; by: string; fmt: Fmt; seats: Seat[]; active: number; phase: PhaseT; turn: number; uid: number; rs: number
+  log: LogE[]; started: boolean; first: number; declared: boolean
+  last: { by: string; label: string; hidden: boolean; prevV: number } | null
+  undo: { by: string; label: string; prevV: number; votes: string[] } | null
+}
+export interface SeatCfg { name: string; kind: 'human' | 'bot' | 'off'; profile: BotProfile; cmds: string[]; deck: { name: string; n: number }[]; deckName: string }
+
+export const card = (n: string): CardDef | undefined => findCard(n)
+const rand = (t: Table) => { const a = (t.rs = (t.rs + 0x6d2b79f5) | 0); let x = Math.imul(a ^ (a >>> 15), 1 | a); x = (x + Math.imul(x ^ (x >>> 7), 61 | x)) ^ x; return ((x ^ (x >>> 14)) >>> 0) / 4294967296 }
+function shuffle<T>(t: Table, a: T[]) { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(rand(t) * (i + 1));[a[i], a[j]] = [a[j], a[i]] } return a }
+export function log(t: Table, s: number | null, k: LogE['k'], m: string) { t.log.push({ t: t.turn, s, k, m }); if (t.log.length > 600) t.log.splice(0, t.log.length - 600) }
+
+/* ---------- perm helpers ---------- */
+export const def = (p: Perm) => p.token ? undefined : card(p.name)
+export const isCreature = (p: Perm) => !!p.token || def(p)?.type === 'creature'
+export const isLand = (p: Perm) => def(p)?.type === 'land'
+export const pw = (p: Perm) => (p.token ? p.token.p : def(p)?.power ?? 0) + p.p1
+export const tg = (p: Perm) => (p.token ? p.token.t : def(p)?.toughness ?? 0) + p.p1
+export const kws = (p: Perm): KW[] => p.token ? p.token.kw : def(p)?.kw ?? []
+export const has = (p: Perm, k: KW) => kws(p).includes(k)
+export const pname = (p: Perm) => p.token ? p.token.name : p.name
+const fs = (p: Perm) => has(p, 'first') || has(p, 'double')
+
+/* ---------- setup ---------- */
+export function newTable(cfg: SeatCfg[], fmt: Fmt, seed: number, by: string): Table {
+  const t: Table = { v: 1, by, fmt, seats: [], active: 0, phase: 'untap', turn: 1, uid: 1, rs: seed | 0, log: [], started: false, first: 0, declared: false, last: null, undo: null }
+  t.seats = cfg.map(c => {
+    const lib = shuffle(t, c.deck.flatMap(e => Array<string>(e.n).fill(e.name)))
+    const s: Seat = {
+      name: c.name, kind: c.kind, owner: null, life: FMT[fmt].life, poison: 0, cmds: c.cmds.map(name => ({ name, zone: true, casts: 0 })), cmdDmg: {},
+      lib, hand: [], bf: [], gy: [], ex: [], landPlayed: false, profile: c.profile, lost: c.kind === 'off', deck: c.deckName, mull: 0, ready: c.kind !== 'human',
+    }
+    if (c.kind !== 'off') s.hand = s.lib.splice(0, 7)
+    return s
+  })
+  const live = t.seats.map((s, i) => [s, i] as const).filter(([s]) => s.kind !== 'off')
+  t.first = live.length ? live[Math.floor(rand(t) * live.length)][1] : 0
+  t.active = t.first
+  for (const [s, i] of live) if (s.kind === 'bot') botMulligan(t, i)
+  log(t, null, 'info', `Nuova partita ${FMT[fmt].name}: ${live.map(([s]) => `${s.name} (${s.cmds.map(c => c.name).join(' + ') || 'senza comandante'})`).join(', ')}. Inizia ${t.seats[t.first].name}.`)
+  return t
+}
+function botMulligan(t: Table, i: number) {
+  const s = t.seats[i]
+  const lands = s.hand.filter(n => card(n)?.type === 'land').length
+  if (lands >= 2 && lands <= 5) return
+  mulligan(t, i)
+  const drop = s.hand.filter(n => card(n)?.type === 'land').length > 3 ? s.hand.find(n => card(n)?.type === 'land')! : [...s.hand].sort((a, b) => cmc(card(b)!) - cmc(card(a)!))[0]
+  s.hand.splice(s.hand.indexOf(drop), 1); s.lib.push(drop)
+}
+export function mulligan(t: Table, i: number) {
+  const s = t.seats[i]
+  s.lib.push(...s.hand); s.hand = []; shuffle(t, s.lib); s.hand = s.lib.splice(0, 7); s.mull++
+  log(t, i, 'zone', `${s.name} prende mulligan (${s.mull}). ${s.mull > 1 ? `Mette ${s.mull - 1} carte in fondo.` : 'Il primo è gratuito.'}`)
+}
+/** Commander multiplayer: first mulligan free; later ones bottom mull-1 cards. */
+export function keepHand(t: Table, i: number, bottom: number[]) {
+  const s = t.seats[i]
+  const cards = [...bottom].sort((a, b) => b - a).map(k => s.hand.splice(k, 1)[0]); s.lib.push(...cards)
+  s.ready = true
+  log(t, i, 'zone', `${s.name} tiene ${s.hand.length} carte.`)
+  if (t.seats.every(x => x.ready || x.kind === 'off')) { t.started = true; enterPhase(t, 'untap') }
+}
+
+/* ---------- mana ---------- */
+const sources = (s: Seat) => s.bf.filter(x => { const c = def(x); return c?.produces?.length && !x.tapped && (c.type !== 'creature' || !x.sick) })
+export function avail(s: Seat) {
+  const a = { W: 0, U: 0, B: 0, R: 0, G: 0, C: 0 } as Record<Color | 'C', number>
+  for (const x of sources(s)) for (const m of new Set(def(x)!.produces)) a[m]++
+  return a
+}
+function assign(s: Seat, c: Cost): Perm[] | null {
+  const src = sources(s).map(x => ({ x, o: new Set<string>(def(x)!.produces!) }))
+  const pips: string[] = [...COLORS.flatMap(k => Array<string>(c[k] || 0).fill(k)), ...(c.h || [])]
+  const cnt = (p: string) => src.filter(q => [...p].some(k => q.o.has(k))).length
+  pips.sort((a, b) => cnt(a) - cnt(b))
+  const used: Perm[] = []
+  for (const pip of pips) {
+    const o = src.filter(q => !used.includes(q.x) && [...pip].some(k => q.o.has(k))).sort((a, b) => a.o.size - b.o.size)
+    if (!o.length) return null
+    used.push(o[0].x)
+  }
+  const rest = src.filter(q => !used.includes(q.x)).sort((a, b) => (+(def(a.x)!.type === 'creature') - +(def(b.x)!.type === 'creature')) || a.o.size - b.o.size)
+  if (rest.length < c.g) return null
+  return [...used, ...rest.slice(0, c.g).map(q => q.x)]
+}
+export const canPay = (s: Seat, c: Cost) => assign(s, c) !== null
+export function pay(s: Seat, c: Cost) { const a = assign(s, c); if (!a) return false; for (const x of a) x.tapped = true; return true }
+export const cmdCost = (slot: CmdSlot): Cost => { const c = card(slot.name)!; return { ...c.cost, g: c.cost.g + 2 * slot.casts } }
+
+/* ---------- zones & actions (all mechanical) ---------- */
+export const newPerm = (t: Table, name: string, extra: Partial<Perm> = {}): Perm => ({ uid: t.uid++, name, tapped: false, sick: true, p1: 0, dmg: 0, ...extra })
+export function draw(t: Table, i: number, n = 1) {
+  const s = t.seats[i]
+  for (let k = 0; k < n; k++) { const c = s.lib.shift(); if (!c) { log(t, i, 'info', `${s.name} non ha più carte da pescare.`); break } s.hand.push(c) }
+}
+export function findPerm(t: Table, uid: number) { for (let i = 0; i < t.seats.length; i++) { const p = t.seats[i].bf.find(x => x.uid === uid); if (p) return { p, i } } return null }
+export function clearCombatRefs(t: Table, uid: number) { for (const s of t.seats) for (const x of s.bf) if (x.blk === uid) delete x.blk }
+/** Move a permanent off the battlefield. Commanders go back to the command zone instead of graveyard/exile. */
+export function leave(t: Table, uid: number, to: 'gy' | 'ex' | 'hand' | 'top' | 'bottom', why = '') {
+  const f = findPerm(t, uid); if (!f) return
+  const s = t.seats[f.i]; s.bf = s.bf.filter(x => x.uid !== uid); clearCombatRefs(t, uid)
+  const nm = pname(f.p)
+  if (f.p.token) { log(t, f.i, 'zone', `Pedina ${nm} rimossa${why}.`); return }
+  if (f.p.cmd && (to === 'gy' || to === 'ex')) {
+    const slot = s.cmds.find(c => c.name === f.p.name); if (slot) slot.zone = true
+    log(t, f.i, 'zone', `${nm} torna nella zona di comando${why}.`); return
+  }
+  if (to === 'gy') s.gy.push(f.p.name); else if (to === 'ex') s.ex.push(f.p.name); else if (to === 'hand') s.hand.push(f.p.name)
+  else if (to === 'top') s.lib.unshift(f.p.name); else s.lib.push(f.p.name)
+  log(t, f.i, 'zone', `${nm} ${{ gy: 'va nel cimitero', ex: 'viene esiliato', hand: 'torna in mano', top: 'va in cima al grimorio', bottom: 'va in fondo al grimorio' }[to]}${why}.`)
+}
+export function checkLoss(t: Table) {
+  t.seats.forEach((s, i) => {
+    if (s.lost || s.kind === 'off') return
+    const cmdHit = Object.entries(s.cmdDmg).find(([, n]) => n >= FMT[t.fmt].cmd)
+    const why = s.life <= 0 ? 'punti vita a zero' : s.poison >= 10 ? '10 segnalini veleno' : cmdHit ? `${FMT[t.fmt].cmd} danni da ${cmdHit[0].split('|')[1]}` : ''
+    if (why) {
+      s.lost = true; s.bf = []; for (const x of t.seats) for (const p of x.bf) if (p.atk === i) delete p.atk
+      log(t, i, 'info', `${s.name} è fuori dalla partita (${why}).`)
+    }
+  })
+  const alive = t.seats.filter(s => !s.lost && s.kind !== 'off')
+  if (alive.length === 1 && t.seats.filter(s => s.kind !== 'off').length > 1 && !t.log.some(l => l.m.startsWith('Vince')))
+    log(t, t.seats.indexOf(alive[0]), 'info', `Vince ${alive[0].name} al turno ${t.turn}.`)
+}
+export const winner = (t: Table) => { const l = t.log.findLast?.(e => e.m.startsWith('Vince')); return l ? l.s : null }
+
+export function castFromHand(t: Table, i: number, idx: number, free = false): { ok: boolean; countered?: string } {
+  const s = t.seats[i], name = s.hand[idx], c = card(name); if (!c) return { ok: false }
+  if (c.type === 'land') {
+    s.hand.splice(idx, 1); s.bf.push(newPerm(t, name, { sick: false }))
+    if (s.landPlayed) log(t, i, 'info', `${s.name} gioca un'altra terra questo turno.`)
+    s.landPlayed = true; log(t, i, 'cast', `${s.name} gioca ${name}.`); return { ok: true }
+  }
+  if (!free && !pay(s, c.cost)) return { ok: false }
+  s.hand.splice(idx, 1)
+  const counter = !free ? botCounter(t, i, c) : null
+  if (counter) { s.gy.push(name); return { ok: true, countered: counter } }
+  resolveSpell(t, i, name, free ? ' (senza pagare)' : '')
+  return { ok: true }
+}
+function resolveSpell(t: Table, i: number, name: string, note = '') {
+  const s = t.seats[i], c = card(name)!
+  if (c.type === 'instant' || c.type === 'sorcery') { s.gy.push(name); log(t, i, 'cast', `${s.name} lancia ${name}${note}. ${c.oracle ? 'Effetto da risolvere al tavolo.' : ''}`) }
+  else { s.bf.push(newPerm(t, name)); log(t, i, 'cast', `${s.name} lancia ${name}${note}.`) }
+}
+export function castCommander(t: Table, i: number, k: number, free = false) {
+  const s = t.seats[i], slot = s.cmds[k]; if (!slot?.zone) return { ok: false }
+  const cost = cmdCost(slot)
+  if (!free && !pay(s, cost)) return { ok: false }
+  slot.zone = false
+  const tax = slot.casts * 2; slot.casts++
+  const counter = !free ? botCounter(t, i, card(slot.name)!) : null
+  if (counter) { slot.zone = true; return { ok: true, countered: counter } }
+  s.bf.push(newPerm(t, slot.name, { cmd: true }))
+  log(t, i, 'cast', `${s.name} lancia il comandante ${slot.name} dalla zona di comando${tax ? ` (tassa +${tax})` : ''}.`)
+  return { ok: true }
+}
+export function createToken(t: Table, i: number, tok: { name: string; p: number; t: number; kw: KW[] }, n: number) {
+  for (let k = 0; k < n; k++) t.seats[i].bf.push(newPerm(t, tok.name, { token: { ...tok } }))
+  log(t, i, 'zone', `${t.seats[i].name} crea ${n} pedin${n > 1 ? 'e' : 'a'} ${tok.name} ${tok.p}/${tok.t}.`)
+}
+
+/* ---------- phases ---------- */
+export function nextPhase(t: Table) {
+  if (!t.started) return
+  let k = PH.indexOf(t.phase) + 1
+  if (k >= PH.length) {
+    endTurn(t)
+    return
+  }
+  enterPhase(t, PH[k])
+}
+function endTurn(t: Table) {
+  const s = t.seats[t.active]
+  while (s.hand.length > 7) { const c = [...s.hand].sort((a, b) => cmc(card(b)!) - cmc(card(a)!))[0]; s.hand.splice(s.hand.indexOf(c), 1); s.gy.push(c); log(t, t.active, 'zone', `${s.name} scarta ${c}.`) }
+  for (const x of t.seats) for (const p of x.bf) { p.dmg = 0; delete p.atk; delete p.blk }
+  t.declared = false
+  let n = t.active, guard = 0
+  do { n = (n + 1) % t.seats.length; if (n === t.first) t.turn++ } while ((t.seats[n].lost || t.seats[n].kind === 'off') && guard++ < 8)
+  t.active = n
+  enterPhase(t, 'untap')
+}
+export function enterPhase(t: Table, ph: PhaseT) {
+  t.phase = ph
+  const s = t.seats[t.active]
+  if (ph === 'untap') {
+    log(t, t.active, 'phase', `Turno ${t.turn} · ${s.name}`)
+    for (const p of s.bf) { p.tapped = false; p.sick = false }
+    s.landPlayed = false
+  }
+  if (ph === 'draw') {
+    if (t.turn === 1 && t.active === t.first) log(t, t.active, 'info', `${s.name} salta la pescata del primo turno.`)
+    else draw(t, t.active)
+  }
+  if (ph === 'combat') { t.declared = false; for (const x of t.seats) x.ready = x.kind !== 'human' }
+}
+
+/* ---------- combat ---------- */
+export const canBlock = (b: Perm, a: Perm) => isCreature(b) && !b.tapped && (!has(a, 'flying') || has(b, 'flying') || has(b, 'reach'))
+export function declareAttack(t: Table) {
+  const s = t.seats[t.active]
+  const atk = s.bf.filter(p => p.atk !== undefined)
+  for (const p of atk) if (!has(p, 'vigilance')) p.tapped = true
+  t.declared = true
+  if (!atk.length) { log(t, t.active, 'combat', `${s.name} non attacca.`); return }
+  const by = new Map<number, Perm[]>()
+  for (const p of atk) by.set(p.atk!, [...(by.get(p.atk!) || []), p])
+  for (const [d, ps] of by) log(t, t.active, 'combat', `${s.name} attacca ${t.seats[d].name} con ${ps.map(p => `${pname(p)} ${pw(p)}/${tg(p)}`).join(', ')}.`)
+  for (const d of by.keys()) if (t.seats[d].kind === 'bot') { aiBlock(t, d); t.seats[d].ready = true }
+}
+export function resolveCombat(t: Table) {
+  const A = t.seats[t.active]
+  const atk = A.bf.filter(p => p.atk !== undefined)
+  for (const d of new Set(atk.map(p => p.atk!))) {
+    const blocks = t.seats[d].bf.filter(b => b.blk !== undefined && atk.some(a => a.uid === b.blk))
+    if (blocks.length) log(t, d, 'combat', `${t.seats[d].name} blocca: ${blocks.map(b => `${pname(b)} su ${pname(atk.find(a => a.uid === b.blk)!)}`).join(', ')}.`)
+  }
+  const anyFS = atk.some(fs) || t.seats.some(s => s.bf.some(b => b.blk !== undefined && fs(b)))
+  for (const first of anyFS ? [true, false] : [false]) damageStep(t, first)
+  for (const s of t.seats) for (const p of s.bf) { delete p.atk; delete p.blk; delete (p as Perm & { wb?: boolean }).wb }
+  t.declared = false
+  checkLoss(t)
+}
+function damageStep(t: Table, first: boolean) {
+  const ai = t.active, A = t.seats[ai]
+  const deals = (x: Perm) => first ? fs(x) : (!has(x, 'first') || has(x, 'double'))
+  const life = t.seats.map(s => s.life)
+  type Ev = { src: Perm; owner: number; perm?: Perm; pl?: number; n: number }
+  const evs: Ev[] = []
+  for (const a of A.bf.filter(p => p.atk !== undefined)) {
+    const d = a.atk!, bl = t.seats[d].bf.filter(b => b.blk === a.uid)
+    const wasBlocked = bl.length > 0 || (a as Perm & { wb?: boolean }).wb
+    if (deals(a) && pw(a) > 0) {
+      if (!wasBlocked) evs.push({ src: a, owner: ai, pl: d, n: pw(a) })
+      else if (!bl.length) { if (has(a, 'trample')) evs.push({ src: a, owner: ai, pl: d, n: pw(a) }) }
+      else {
+        let rem = pw(a)
+        bl.forEach((b, j) => {
+          const lethal = has(a, 'deathtouch') ? 1 : Math.max(1, tg(b) - b.dmg)
+          const n = j === bl.length - 1 && !has(a, 'trample') ? rem : Math.min(rem, lethal)
+          if (n > 0) evs.push({ src: a, owner: ai, perm: b, n }); rem -= n
+        })
+        if (rem > 0 && has(a, 'trample')) evs.push({ src: a, owner: ai, pl: d, n: rem })
+      }
+    }
+    if (bl.length) (a as Perm & { wb?: boolean }).wb = true
+    for (const b of bl) if (deals(b) && pw(b) > 0) evs.push({ src: b, owner: d, perm: a, n: pw(b) })
+  }
+  const dead = new Set<number>()
+  for (const e of evs) {
+    if (e.perm) { e.perm.dmg += e.n; if (has(e.src, 'deathtouch') || e.perm.dmg >= tg(e.perm)) dead.add(e.perm.uid) }
+    else {
+      const s = t.seats[e.pl!]; s.life -= e.n
+      if (e.src.cmd) { const k = `${e.owner}|${e.src.name}`; s.cmdDmg[k] = (s.cmdDmg[k] || 0) + e.n }
+      log(t, e.owner, 'combat', `${pname(e.src)} infligge ${e.n} a ${s.name}${e.src.cmd ? ` (danni da comandante: ${s.cmdDmg[`${e.owner}|${e.src.name}`]}/${FMT[t.fmt].cmd})` : ''}.`)
+    }
+    if (has(e.src, 'lifelink')) t.seats[e.owner].life += e.n
+  }
+  for (const e of evs) if (e.perm) log(t, e.owner, 'combat', `${pname(e.src)} infligge ${e.n} a ${pname(e.perm)}${has(e.src, 'deathtouch') ? ' (tocco letale)' : ''}.`)
+  for (const uid of dead) leave(t, uid, 'gy', ' (danni letali)')
+  t.seats.forEach((s, i) => { if (s.life !== life[i]) log(t, i, 'life', `${s.name}: ${life[i]} → ${s.life} PV`) })
+}
+
+/* ---------- bots ---------- */
+const value = (p: Perm) => pw(p) + tg(p) + kws(p).length * 1.5 + (p.cmd ? 4 : 0)
+const fight = (a: Perm, b: Perm) => {
+  const hit = (x: Perm, y: Perm, n: number) => n > 0 && (has(x, 'deathtouch') || n >= tg(y) - y.dmg)
+  if (fs(a) && !fs(b) && hit(a, b, pw(a))) return { aDies: false, bDies: true }
+  if (fs(b) && !fs(a) && hit(b, a, pw(b))) return { aDies: true, bDies: false }
+  return { aDies: hit(b, a, pw(b) * (has(b, 'double') ? 2 : 1)), bDies: hit(a, b, pw(a) * (has(a, 'double') ? 2 : 1)) }
+}
+const opponents = (t: Table, i: number) => t.seats.map((s, k) => k).filter(k => k !== i && !t.seats[k].lost && t.seats[k].kind !== 'off')
+const isCounter = (c?: CardDef) => !!c && /Counter target (?:\w+ )?spell/i.test(c.oracle)
+/** An interactive bot may counter a spell cast by an opponent. Returns the bot's name when it does. */
+function botCounter(t: Table, caster: number, c: CardDef): string | null {
+  const worth = c.type === 'creature' ? (c.power ?? 0) >= 3 || cmc(c) >= 4 : cmc(c) >= 3
+  if (!worth) return null
+  for (const k of opponents(t, caster)) {
+    const b = t.seats[k]; if (b.kind !== 'bot' || b.profile !== 'interactive') continue
+    const idx = b.hand.findIndex(n => isCounter(card(n)) && canPay(b, card(n)!.cost))
+    if (idx < 0 || rand(t) > 0.7) continue
+    const cn = b.hand[idx]; pay(b, card(cn)!.cost); b.hand.splice(idx, 1); b.gy.push(cn)
+    log(t, k, 'bot', `${b.name} lancia ${cn} e neutralizza ${c.name} di ${t.seats[caster].name}.`)
+    return b.name
+  }
+  return null
+}
+function aiCastAll(t: Table, i: number) {
+  const s = t.seats[i]
+  const castable = () => s.hand.map((n, k) => [card(n)!, k] as const).filter(([c]) => c && c.type !== 'land' && c.type !== 'instant' && !(c.type === 'sorcery' && c.effect?.kind !== 'draw' && !c.effect) && canPay(s, c.cost))
+  for (const slot of s.cmds) if (slot.zone && canPay(s, cmdCost(slot)) && card(slot.name)!.type === 'creature') castCommander(t, i, s.cmds.indexOf(slot))
+  for (let g = 0; g < 20; g++) {
+    const opts = castable().filter(([c]) => c.type === 'creature' || (c.type === 'other' && c.produces) || c.effect?.kind === 'draw' || (c.type === 'other' && c.sim === 0))
+    const pick = opts.sort((a, b) => (+!!b[0].produces - +!!a[0].produces) || cmc(b[0]) - cmc(a[0]))[0]
+    if (!pick) break
+    const res = castFromHand(t, i, pick[1])
+    if (pick[0].effect?.kind === 'draw' && res.ok && !res.countered) draw(t, i, pick[0].effect.amount)
+  }
+}
+function aiRemoval(t: Table, i: number) {
+  const s = t.seats[i]
+  for (let g = 0; g < 3; g++) {
+    const k = s.hand.findIndex(n => { const c = card(n); return c && c.effect && (c.effect.kind === 'destroy' || (c.effect.kind === 'damage' && c.effect.target !== 'opp')) && canPay(s, c.cost) })
+    if (k < 0) return
+    const c = card(s.hand[k])!
+    const targets = opponents(t, i).flatMap(o => t.seats[o].bf.filter(p => isCreature(p) && (c.effect!.kind === 'destroy' || c.effect!.amount >= tg(p) - p.dmg)))
+      .sort((a, b) => value(b) - value(a))
+    if (!targets[0] || value(targets[0]) < 5) return
+    pay(s, c.cost); s.hand.splice(k, 1); s.gy.push(c.name)
+    const f = findPerm(t, targets[0].uid)!
+    log(t, i, 'bot', `${s.name} lancia ${c.name} su ${pname(targets[0])} di ${t.seats[f.i].name}.`)
+    leave(t, targets[0].uid, 'gy')
+  }
+}
+function aiLand(t: Table, i: number) {
+  const s = t.seats[i]; if (s.landPlayed) return
+  const lands = s.hand.map((n, k) => [card(n)!, k] as const).filter(([c]) => c?.type === 'land')
+  if (!lands.length) return
+  const need = (m: string) => s.hand.reduce((a, n) => a + ((card(n)?.cost as Record<string, number> | undefined)?.[m] || 0), 0)
+  lands.sort((a, b) => Math.max(0, ...(b[0].produces || []).map(need)) - Math.max(0, ...(a[0].produces || []).map(need)))
+  castFromHand(t, i, lands[0][1])
+}
+function aiAttack(t: Table, i: number) {
+  const s = t.seats[i], opps = opponents(t, i); if (!opps.length) return
+  const cands = s.bf.filter(p => isCreature(p) && !p.tapped && (!p.sick || has(p, 'haste')) && pw(p) > 0 && !(def(p)?.produces && pw(p) <= 1))
+  // target: the opponent closest to dying, ties broken by the biggest board
+  const score = (o: number) => t.seats[o].life - t.seats[o].bf.filter(isCreature).reduce((a, p) => a + pw(p), 0) * 0.5
+  const target = [...opps].sort((a, b) => score(a) - score(b))[0]
+  const blockers = t.seats[target].bf.filter(p => isCreature(p) && !p.tapped)
+  const total = cands.reduce((a, p) => a + pw(p), 0)
+  const all = total - blockers.length * 2 >= t.seats[target].life
+  for (const p of cands) {
+    const safe = blockers.filter(b => canBlock(b, p)).every(b => { const f = fight(p, b); return !f.aDies || (f.bDies && value(b) >= value(p)) })
+    if (all || safe) p.atk = target
+  }
+}
+export function aiBlock(t: Table, d: number) {
+  const me = t.seats[d]
+  const atk = t.seats[t.active].bf.filter(p => p.atk === d).sort((a, b) => pw(b) - pw(a))
+  const free = me.bf.filter(p => isCreature(p) && !p.tapped && p.blk === undefined)
+  const used = new Set<number>()
+  for (const a of atk) {
+    const o = free.filter(b => !used.has(b.uid) && canBlock(b, a)).sort((x, y) => value(x) - value(y))
+    const pick = o.find(b => { const f = fight(a, b); return f.aDies && !f.bDies }) || o.find(b => { const f = fight(a, b); return f.aDies && f.bDies && value(b) <= value(a) })
+    if (pick) { pick.blk = a.uid; used.add(pick.uid) }
+  }
+  let incoming = atk.filter(a => !free.some(b => b.blk === a.uid)).reduce((n, a) => n + pw(a), 0)
+  for (const a of atk) {
+    if (incoming < me.life) break
+    if (free.some(b => b.blk === a.uid)) continue
+    const b = free.filter(b => !used.has(b.uid) && canBlock(b, a)).sort((x, y) => value(x) - value(y))[0]
+    if (b) { b.blk = a.uid; used.add(b.uid); incoming -= pw(a) }
+  }
+}
+/** One automatic step for a bot's turn. Returns false while waiting for human blockers. */
+export function botStep(t: Table): boolean {
+  const i = t.active, s = t.seats[i]
+  if (s.profile === 'goldfish') { if (t.phase === 'main1') aiLand(t, i); nextPhase(t); return true }
+  switch (t.phase) {
+    case 'main1': aiLand(t, i); if (s.profile === 'interactive') aiRemoval(t, i); aiCastAll(t, i); break
+    case 'combat':
+      if (!t.declared) { aiAttack(t, i); declareAttack(t); return true }
+      if (t.seats.some((x, k) => !x.ready && s.bf.some(p => p.atk === k))) return false
+      if (s.bf.some(p => p.atk !== undefined)) resolveCombat(t)
+      break
+    case 'main2': aiCastAll(t, i); break
+  }
+  nextPhase(t)
+  return true
+}
+
+export function cmdLegalIssues(t: { fmt: Fmt }, cmds: CardDef[], deck: { card: CardDef; n: number }[]) {
+  const out: string[] = []
+  const total = deck.reduce((a, e) => a + e.n, 0) + cmds.length
+  if (total !== 100) out.push(`${total} carte con il comandante (servono 100)`)
+  if (!cmds.length) out.push('Nessun comandante')
+  if (cmds.length === 2) {
+    const [a, b] = cmds
+    const partner = (c: CardDef) => /^(Partner|Friends forever)/m.test(c.oracle)
+    const bg = (c: CardDef) => /Choose a Background/.test(c.oracle), isBg = (c: CardDef) => /Background/.test(c.typeLine)
+    if (!((partner(a) && partner(b)) || (bg(a) && isBg(b)) || (bg(b) && isBg(a)) || new RegExp(`Partner with ${b.name}`).test(a.oracle)))
+      out.push(`${a.name} e ${b.name} non possono stare insieme (servono Partner o Background)`)
+  }
+  for (const c of cmds) {
+    if (t.fmt === 'edh' && !c.canCmd && !/Background/.test(c.typeLine)) out.push(`${c.name} non può essere comandante in Commander`)
+    if (t.fmt === 'pdh' && !c.pdhCmd) out.push(`${c.name} non è una creatura stampata come non comune (Pauper Commander)`)
+  }
+  const ci = new Set(cmds.flatMap(c => c.ci))
+  const outside = deck.filter(e => !e.card.ci.every(k => ci.has(k)))
+  if (cmds.length && outside.length) out.push(`${outside.length} carte fuori identità: ${outside.slice(0, 4).map(e => e.card.name).join(', ')}${outside.length > 4 ? '…' : ''}`)
+  const dup = deck.filter(e => e.n > 1 && !/^Basic/.test(e.card.typeLine) && !/any number of cards named/.test(e.card.oracle))
+  if (dup.length) out.push(`${dup.length} carte in più copie: ${dup.slice(0, 4).map(e => e.card.name).join(', ')}`)
+  if (t.fmt === 'edh') { const bad = deck.filter(e => !e.card.legal); if (bad.length) out.push(`${bad.length} non legali in Commander: ${bad.slice(0, 4).map(e => e.card.name).join(', ')}`) }
+  if (t.fmt === 'pdh') { const bad = deck.filter(e => !e.card.pdh && !/^Basic/.test(e.card.typeLine)); if (bad.length) out.push(`${bad.length} non comuni (Pauper Commander): ${bad.slice(0, 4).map(e => e.card.name).join(', ')}${bad.length > 4 ? '…' : ''}`) }
+  return out
+}
+export const genDeck = (cmd: CardDef, fmt: Fmt) => commanderDeck(cmd, fmt)

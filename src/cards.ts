@@ -19,7 +19,7 @@ export interface Effect { kind: EffectKind; amount: number; target: TargetKind }
 export interface CardDef {
   id: string; name: string; type: CardType; cost: Cost; costText: string
   power?: number; toughness?: number; kw?: KW[]; produces?: Mana[]; effect?: Effect
-  ci: Color[]; legal: boolean; canCmd: boolean; sim: 0 | 1 | 2; typeLine: string; oracle: string
+  ci: Color[]; legal: boolean; canCmd: boolean; pdh: boolean; pdhCmd: boolean; sim: 0 | 1 | 2; typeLine: string; oracle: string
 }
 export interface Entry { card: CardDef; n: number }
 export type Format = 'standard' | 'commander'
@@ -73,7 +73,7 @@ function fromRow(r: Row): CardDef {
     ...(t === 'c' ? { power: p ?? 0, toughness: tt ?? 1, kw: KWS.filter((_, i) => mask & (1 << i)) } : {}),
     ...(prod ? { produces: [...prod] as Mana[] } : {}),
     ...(eff ? { effect: { kind: eff[0], amount: eff[1], target: eff[2] } } : {}),
-    ci: [...ci] as Color[], legal: !!(flags & 1), canCmd: !!(flags & 2), sim,
+    ci: [...ci] as Color[], legal: !!(flags & 1), canCmd: !!(flags & 2), pdh: !!(flags & 4), pdhCmd: !!(flags & 8), sim,
   }
 }
 export function loadDB(): Promise<void> {
@@ -89,11 +89,11 @@ export function loadDB(): Promise<void> {
     if (window.MTG_DB) go(); else window.addEventListener('mtgdb', go, { once: true })
   })
 }
-export function searchCards(q: string, o: { commander?: boolean; limit?: number } = {}) {
+export function searchCards(q: string, o: { commander?: boolean | 'edh' | 'pdh'; limit?: number } = {}) {
   const k = norm(q); if (!k) return []
   const out: CardDef[] = []
   for (const c of CARDS) {
-    if (o.commander && !c.canCmd) continue
+    if (o.commander === 'pdh' ? !c.pdhCmd : o.commander && !c.canCmd && !/Background/.test(c.typeLine)) continue
     const n = norm(c.name)
     if (n.includes(k)) { out.push(c); if (out.length >= 400) break }
   }
@@ -117,9 +117,9 @@ function buildArchetypes(): Archetype[] {
 
 const BASIC: Record<Color, string> = { W: 'Plains', U: 'Island', B: 'Swamp', R: 'Mountain', G: 'Forest' }
 /** Commander deck: 99 singleton cards in the commander's color identity, chosen among the best simulated cards. */
-export function commanderDeck(cmdr: CardDef): Entry[] {
+export function commanderDeck(cmdr: CardDef, fmt: 'edh' | 'pdh' = 'edh'): Entry[] {
   const ci = new Set(cmdr.ci)
-  const ok = (c: CardDef) => c.legal && c.name !== cmdr.name && c.ci.every(x => ci.has(x)) && c.sim === 0
+  const ok = (c: CardDef) => (fmt === 'pdh' ? c.pdh : c.legal) && c.name !== cmdr.name && c.ci.every(x => ci.has(x)) && c.sim === 0
   const pool = CARDS.filter(ok)
   const kwN = (c: CardDef) => (c.kw?.length || 0)
   const score = (c: CardDef) => ((c.power ?? 0) + (c.toughness ?? 0) + kwN(c) * 1.6 + (c.produces ? 2 : 0)) / Math.max(1, cmc(c))
@@ -135,7 +135,7 @@ export function commanderDeck(cmdr: CardDef): Entry[] {
   take(sp.filter(c => c.effect!.kind === 'draw').sort((a, b) => b.effect!.amount - a.effect!.amount || cmc(a) - cmc(b)), 4)
   take(sp.filter(c => c.effect!.kind === 'pump').sort((a, b) => b.effect!.amount / Math.max(1, cmc(b)) - a.effect!.amount / Math.max(1, cmc(a))), 3)
   take(pool.filter(c => c.type === 'other' && c.produces).sort((a, b) => cmc(a) - cmc(b)), 5)
-  take(pool.filter(c => c.type === 'land' && c.produces && c.produces.length > 1 && !c.typeLine.startsWith('Basic')), Math.min(8, ci.size > 1 ? 8 : 0))
+  take(pool.filter(c => c.type === 'land' && c.produces && c.produces.length > 1 && c.produces.length <= 3 && !c.typeLine.startsWith('Basic')), ci.size > 1 ? 8 : 0)
   take(cr.sort((a, b) => score(b) - score(a)), 62 + pick.filter(c => c.type === 'land').length - pick.length)
   const out: Entry[] = pick.map(card => ({ card, n: 1 }))
   const lands = 99 - out.length
@@ -150,3 +150,24 @@ export function commanderDeck(cmdr: CardDef): Entry[] {
   return out
 }
 export const deckFor = (a: Archetype, f: Format): Entry[] => f === 'commander' ? commanderDeck(findCard(a.commander)!) : a.deck.map(e => ({ ...e }))
+
+/** Outside the artifact viewer (GitHub, local file) a missing name can be fetched live from Scryfall. */
+export async function fetchCardOnline(name: string): Promise<CardDef | null> {
+  try {
+    const r = await fetch('https://api.scryfall.com/cards/named?exact=' + encodeURIComponent(name))
+    if (!r.ok) return null
+    const j = await r.json()
+    const f = j.card_faces && !j.mana_cost ? j.card_faces[0] : j
+    const tl: string = f.type_line || j.type_line || ''
+    const type: CardType = /Creature/.test(tl) ? 'creature' : /Land/.test(tl) ? 'land' : /Instant/.test(tl) ? 'instant' : /Sorcery/.test(tl) ? 'sorcery' : 'other'
+    const kw = KWS.filter(k => (j.keywords || []).map((x: string) => x.toLowerCase()).includes({ first: 'first strike', double: 'double strike' }[k as 'first'] || k))
+    const c: CardDef = {
+      id: j.name, name: j.name, type, cost: parseCost(f.mana_cost || ''), costText: f.mana_cost || '', typeLine: tl, oracle: f.oracle_text || '',
+      ...(type === 'creature' ? { power: +f.power || 0, toughness: +f.toughness || 1, kw } : {}),
+      ...(j.produced_mana ? { produces: j.produced_mana as Mana[] } : {}),
+      ci: j.color_identity || [], legal: j.legalities?.commander === 'legal', canCmd: /Legendary.*Creature/.test(tl), pdh: j.legalities?.paupercommander === 'legal', pdhCmd: false, sim: 1,
+    }
+    CARDS.push(c); byKey.set(norm(c.name), c)
+    return c
+  } catch { return null }
+}
