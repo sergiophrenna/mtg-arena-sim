@@ -1,0 +1,42 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    --background: 18 14% 6%;
+    --foreground: 36 33% 90%;
+    --card: 20 13% 9%;
+    --card-foreground: 36 33% 90%;
+    --popover: 20 13% 10%;
+    --popover-foreground: 36 33% 90%;
+    --primary: 0 62% 52%;
+    --primary-foreground: 36 33% 96%;
+    --secondary: 20 11% 15%;
+    --secondary-foreground: 36 33% 90%;
+    --muted: 20 11% 14%;
+    --muted-foreground: 30 12% 63%;
+    --accent: 20 11% 17%;
+    --accent-foreground: 36 33% 92%;
+    --destructive: 0 70% 55%;
+    --destructive-foreground: 0 0% 98%;
+    --border: 20 11% 21%;
+    --input: 20 11% 23%;
+    --ring: 0 62% 52%;
+    --radius: 0.375rem;
+  }
+}
+@layer base {
+  * { @apply border-border; }
+  body {
+    @apply bg-background text-foreground antialiased;
+    font-family: 'Source Sans 3', system-ui, sans-serif;
+    background-image: radial-gradient(1200px 500px at 50% -10%, hsl(0 45% 14% / .55), transparent 70%);
+    background-attachment: fixed;
+  }
+  .font-display { font-family: 'Cinzel', Georgia, serif; }
+  .font-card { font-family: 'Cinzel', Georgia, serif; letter-spacing: .01em; }
+  .font-rules { font-family: 'Crimson Pro', Georgia, serif; }
+}
+.no-scrollbar::-webkit-scrollbar { display: none }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important } }
