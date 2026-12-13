@@ -368,7 +368,7 @@ export default function App() {
   useEffect(() => { loadDB().then(() => setReady(true)) }, [])
   if (!ready) return (
     <div className="grid min-h-screen place-items-center bg-[#0D0F12] text-center">
-      <div><Crown className="mx-auto h-8 w-8" style={{ color: GOLD }} /><p className="font-display mt-3 text-[22px] font-bold text-stone-100">Tavolo Commander</p><p className="mt-1 text-[14px] text-stone-400">Carico il database delle carte…</p></div>
+      <div><Crown className="mx-auto h-8 w-8" style={{ color: GOLD }} /><p className="font-display mt-3 text-[22px] font-bold text-stone-100">WizBattler</p><p className="mt-1 text-[14px] text-stone-400">Carico il database delle carte…</p></div>
     </div>
   )
   return <TableApp />
@@ -496,7 +496,7 @@ function TableApp() {
   const me = t.seats[view]
   const W = winner(t)
   const youCtl = ctl(view)
-  const opps = t.seats.map((_, i) => i).filter(i => i !== view)
+  const opps = t.seats.map((_, i) => i).filter(i => i !== view && t.seats[i].kind !== 'off')
   const selPerm = sel?.kind === 'perm' ? findPerm(t, sel.uid) : null
   const selHand = sel?.kind === 'hand' ? me.hand[sel.idx] : null
 
@@ -548,7 +548,8 @@ function TableApp() {
       {/* header */}
       <header className="flex flex-wrap items-center gap-3 border-b border-[#C89B3C]/20 px-4 py-2.5">
         <Crown className="h-5 w-5" style={{ color: GOLD }} />
-        <h1 className="font-display text-[19px] font-bold tracking-tight text-stone-50">Tavolo {FMT[t.fmt].name}</h1>
+        <h1 className="font-display text-[19px] font-bold tracking-tight text-stone-50">WizBattler</h1>
+        <span className="rounded-sm border border-[#C89B3C]/40 px-1.5 text-[12px]" style={{ color: GOLD }}>{FMT[t.fmt].name}</span>
         <span className="text-[12.5px] text-stone-500">{FMT[t.fmt].life} PV · comandante letale a {FMT[t.fmt].cmd} · {DB_META.count.toLocaleString('it-IT')} carte</span>
         <div className="ml-auto flex flex-wrap items-center gap-1.5">
           {online && <span className="inline-flex items-center gap-1 rounded-md border border-emerald-500/30 px-2 py-1 text-[12px] text-emerald-200"><Users className="h-3.5 w-3.5" />{peers.length} al tavolo</span>}
@@ -565,7 +566,7 @@ function TableApp() {
       <div className={`grid flex-1 grid-cols-1 ${logOpen ? 'xl:grid-cols-[minmax(0,1fr)_340px]' : ''}`}>
         <main className="flex min-w-0 flex-col gap-3 p-3">
           {/* opponents 2x2 top row + one beside local */}
-          <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+          <div className={`grid grid-cols-1 gap-3 ${opps.length > 1 ? 'lg:grid-cols-2' : ''}`}>
             {opps.slice(0, 2).map(i => <OppQuadrant key={i} t={t} i={i} images={images} sel={sel?.kind === 'perm' ? sel.uid : null} onPerm={onPerm} onExpand={() => setExpand(i)} ctl={ctl(i)} act={act} me={online ? ME : undefined} />)}
           </div>
 
@@ -808,7 +809,7 @@ function Setup({ fmt, setFmt, drafts, setDrafts, onStart, onClose, online, peers
       <div className="mx-auto flex max-w-6xl flex-col gap-5">
         <div className="flex flex-wrap items-end gap-4">
           <div>
-            <p className="flex items-center gap-2 text-[13px]" style={{ color: GOLD }}><Crown className="h-4 w-4" />Tavolo a 4 · uso interno</p>
+            <p className="flex items-center gap-2 text-[13px]" style={{ color: GOLD }}><Crown className="h-4 w-4" />WizBattler · Commander e Pauper Commander da 2 a 4 giocatori</p>
             <h1 className="font-display mt-1 text-[38px] font-bold leading-[1.05] text-stone-50">Prepara la partita</h1>
           </div>
           <div className="ml-auto flex gap-2">
@@ -824,8 +825,16 @@ function Setup({ fmt, setFmt, drafts, setDrafts, onStart, onClose, online, peers
             </button>
           ))}
         </div>
+        <div className="flex flex-wrap items-center gap-3">
+          <span className="text-[13.5px] text-stone-400">Giocatori al tavolo</span>
+          <div className="flex rounded-md border border-[#C89B3C]/30 p-0.5">
+            {[2, 3, 4].map(n => <button key={n} type="button" onClick={() => setDrafts(drafts.map((d, i) => i < n ? (d.kind === 'off' ? { ...d, kind: 'bot' } : d) : { ...d, kind: 'off' }))}
+              className={`h-9 rounded px-4 text-[15px] font-semibold ${live === n ? 'bg-[#C89B3C] text-[#0D0F12]' : 'text-stone-400'}`}>{n}</button>)}
+          </div>
+          <span className="text-[12.5px] text-stone-500">{live === 2 ? 'Duello: tu contro un avversario, umano o bot.' : 'Ognuno attacca chi vuole; i bot scelgono il giocatore più vicino a perdere.'}</span>
+        </div>
         <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-          {drafts.map((d, i) => <SeatSetup key={i} d={d} i={i} fmt={fmt} onChange={nd => setDrafts(drafts.map((x, j) => j === i ? nd : x))} />)}
+          {drafts.map((d, i) => d.kind === 'off' && i >= live ? null : <SeatSetup key={i} d={d} i={i} fmt={fmt} onChange={nd => setDrafts(drafts.map((x, j) => j === i ? nd : x))} />)}
         </div>
         <div className={`${panel} flex flex-wrap items-center gap-3 p-4 text-[13.5px]`}>
           <Users className="h-5 w-5" style={{ color: GOLD }} />

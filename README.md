@@ -1,4 +1,4 @@
-# MTG Arena Sim
+# WizBattler
 
 Simulatore di partite in stile Magic: The Gathering per testare i mazzi giocando contro un bot (ispirato a Choombattler).
 
