@@ -13,7 +13,7 @@ function Banner({ d, images, h = 'h-28' }: { d: Deck; images: boolean; h?: strin
   const bands = ci.length ? ci.map(k => COLOR_HEX[k]) : ['#8a8178']
   const [ok, setOk] = useState(true)
   return (
-    <div className={`relative flex ${h} flex-col overflow-hidden border-[3px] border-black bg-black`}>
+    <div className={`relative flex ${h} flex-col overflow-hidden bg-[#14161a]`}>
       <div className="relative min-h-0 flex-1 overflow-hidden">
         {c && images && ok ? (
           <img src={imgUrl(c.name, 'art_crop')} alt={c.name} loading="lazy" onError={() => setOk(false)} className="absolute inset-0 h-full w-full object-cover object-[50%_25%]" />
