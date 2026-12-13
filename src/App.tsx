@@ -50,6 +50,13 @@ const frameBg = (c?: CardDef) => {
   return cs.length === 1 ? M[cs[0]] : `linear-gradient(90deg, ${M[cs[0]]}, ${M[cs[1]]})`
 }
 export const imgUrl = (name: string, v: 'small' | 'normal' | 'art_crop' = 'normal') => `https://api.scryfall.com/cards/named?format=image&version=${v}&exact=${encodeURIComponent(name)}`
+/* Scryfall rifiuta le richieste quando sono troppe insieme (429): riprova con pausa crescente prima di passare al solo testo */
+export const retryImg = (e: React.SyntheticEvent<HTMLImageElement>, fail: (v: boolean) => void) => {
+  const i = e.currentTarget, k = +(i.dataset.r || 0)
+  if (k >= 4) return fail(false)
+  i.dataset.r = String(k + 1)
+  setTimeout(() => { i.src = i.src.replace(/&r=\d+$/, '') + '&r=' + (k + 1) }, 800 * (k + 1) + Math.random() * 800)
+}
 
 /* ---------------- card tile ---------------- */
 export function CardTile({ p, name, size, onClick, selected, images, badge, dim }: {
@@ -71,7 +78,7 @@ export function CardTile({ p, name, size, onClick, selected, images, badge, dim 
         ${selected ? 'ring-2 ring-[#f2d28a] ring-offset-2 ring-offset-[#0D0F12]' : ''}
         ${p?.atk !== undefined ? 'shadow-[0_0_0_2px_#e5484d,0_0_18px_-4px_#e5484d]' : p?.blk !== undefined ? 'shadow-[0_0_0_2px_#6E9BE8]' : ''}`}>
       {showImg ? (
-        <img src={imgUrl(name, size === 'sm' ? 'small' : 'normal')} alt={name} loading="lazy" onError={() => setImgOk(false)} className="h-full w-full object-cover" />
+        <img src={imgUrl(name, size === 'sm' ? 'small' : 'normal')} alt={name} loading="lazy" onError={e => retryImg(e, setImgOk)} className="h-full w-full object-cover" />
       ) : (
         <div className={`flex h-full flex-col border bg-[#1d1f24] ${sick ? 'border-dashed border-violet-300/60' : 'border-[#C89B3C]/40'} rounded-[7px]`}>
           <div className="h-1 w-full" style={{ background: p?.token ? '#9aa0a8' : frameBg(c) }} />
@@ -357,7 +364,7 @@ function TableApp() {
   const [myName, setMyName] = useState('Tu')
 
   /* detect whether Scryfall images can load here (they cannot inside the claude.ai viewer) */
-  useEffect(() => { const im = new Image(); im.onload = () => setImages(true); im.onerror = () => setImages(false); im.src = imgUrl('Island', 'small') }, [])
+  useEffect(() => { const im = new Image(); im.onload = () => setImages(true); let n = 0; im.onerror = () => { if (++n < 4) setTimeout(() => { im.src = imgUrl('Island', 'small') + '&r=' + n }, 1500 * n); else setImages(false) }; im.src = imgUrl('Island', 'small') }, [])
 
   /* multiplayer room */
   useEffect(() => {

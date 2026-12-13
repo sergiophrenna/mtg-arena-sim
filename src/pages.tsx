@@ -4,7 +4,7 @@ import { CARDS, type CardDef, type Color, COLORS, cmc, findCard } from './cards'
 import { FMT, type Fmt, type BotProfile, BOT_IT, cmdLegalIssues, genDeck } from './table'
 import { type Deck, deckCount, deckIdentity, deckToText, newId } from './decks'
 import { DeckView } from './deckview'
-import { Pip, Cost, Identity, CardTile, Modal, btn, btnGold, btnLine, btnGhost, GOLD, SEATC, panel, imgUrl } from './App'
+import { Pip, Cost, Identity, CardTile, Modal, btn, btnGold, btnLine, btnGhost, GOLD, SEATC, panel, imgUrl, retryImg } from './App'
 
 /* ---------- deck banner: commander art over the whole banner, flat identity bands along the bottom ---------- */
 const COLOR_HEX: Record<string, string> = { W: '#EFEDC2', U: '#2F6FC0', B: '#3A3533', R: '#C8553A', G: '#2E7D4A' }
@@ -17,7 +17,7 @@ function Banner({ d, images, h = 'h-28' }: { d: Deck; images: boolean; h?: strin
     <div className={`relative flex ${h} flex-col overflow-hidden bg-[#14161a]`}>
       <div className="relative min-h-0 flex-1 overflow-hidden">
         {c && images && ok ? (
-          <img src={imgUrl(c.name, 'art_crop')} alt={c.name} loading="lazy" onError={() => setOk(false)} className="absolute inset-0 h-full w-full object-cover object-[50%_25%]" />
+          <img src={imgUrl(c.name, 'art_crop')} alt={c.name} loading="lazy" onError={e => retryImg(e, setOk)} className="absolute inset-0 h-full w-full object-cover object-[50%_25%]" />
         ) : (
           <div className="absolute inset-0 flex items-end p-3" style={{ background: `linear-gradient(115deg, ${bands.map((col, k) => `${col}${k === 0 ? '55' : '33'}`).join(', ')}), #14161a` }}>
             <span className="font-card truncate text-[17px] font-bold text-stone-50 drop-shadow">{c?.name ?? 'Senza comandante'}</span>

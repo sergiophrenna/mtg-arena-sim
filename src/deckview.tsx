@@ -3,7 +3,7 @@ import { ArrowLeft, ArrowUp, Check, ChevronDown, Copy, Crown, Download, Minus, P
 import { type CardDef, type Color, COLORS, cmc, findCard } from './cards'
 import { FMT, cmdLegalIssues } from './table'
 import { type Deck, deckCount, deckIdentity, deckToText } from './decks'
-import { Cost, Pip, GOLD, imgUrl } from './App'
+import { Cost, Pip, GOLD, imgUrl, retryImg } from './App'
 
 /* Full-page visual view of a deck, in the spirit of ChoomBattler's deck page. */
 const chamfer = (n = 10) => ({ clipPath: `polygon(0 0, calc(100% - ${n}px) 0, 100% ${n}px, 100% 100%, ${n}px 100%, 0 calc(100% - ${n}px))` })
@@ -27,7 +27,7 @@ function Card({ c, n, w, images, big }: { c: CardDef; n: number; w: number; imag
     <div className="relative shrink-0" style={{ width: w }} title={`${c.name}\n${c.typeLine}\n\n${c.oracle}`}>
       <div className={`relative overflow-hidden rounded-[4.5%/3.2%] ${big ? 'shadow-[0_0_0_2px_#C89B3C,0_10px_30px_-10px_#C89B3C]' : 'shadow-lg shadow-black/50'}`} style={{ aspectRatio: '63 / 88' }}>
         {images && ok
-          ? <img src={imgUrl(c.name, w > 160 ? 'normal' : 'small')} alt={c.name} loading="lazy" onError={() => setOk(false)} className="h-full w-full object-cover" />
+          ? <img src={imgUrl(c.name, w > 160 ? 'normal' : 'small')} alt={c.name} loading="lazy" onError={e => retryImg(e, setOk)} className="h-full w-full object-cover" />
           : <div className="flex h-full flex-col gap-1 border border-[#C89B3C]/40 bg-[#1d1f24] p-2">
               <div className="font-card text-[14px] font-bold leading-tight text-stone-100">{c.name}</div>
               <Cost c={c} size={13} />
