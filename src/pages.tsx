@@ -5,24 +5,25 @@ import { FMT, type Fmt, type BotProfile, BOT_IT, cmdLegalIssues, genDeck } from 
 import { type Deck, deckCount, deckIdentity, deckToText, newId } from './decks'
 import { Pip, Cost, Identity, CardTile, Modal, btn, btnGold, btnLine, btnGhost, GOLD, SEATC, panel, imgUrl } from './App'
 
-/* ---------- deck banner: flat bands of the identity colors, commander on top ---------- */
-const COLOR_HEX: Record<string, string> = { W: '#F2ECD8', U: '#2F6FC0', B: '#17151A', R: '#C8392B', G: '#2E7D4A' }
-function Banner({ d, images, h = 'h-24' }: { d: Deck; images: boolean; h?: string }) {
+/* ---------- deck banner: commander art over the whole banner, flat identity bands along the bottom ---------- */
+const COLOR_HEX: Record<string, string> = { W: '#EFEDC2', U: '#2F6FC0', B: '#3A3533', R: '#C8553A', G: '#2E7D4A' }
+function Banner({ d, images, h = 'h-28' }: { d: Deck; images: boolean; h?: string }) {
   const c = d.cmds.length ? findCard(d.cmds[0]) : undefined
   const ci = deckIdentity(d)
   const bands = ci.length ? ci.map(k => COLOR_HEX[k]) : ['#8a8178']
   const [ok, setOk] = useState(true)
   return (
-    <div className={`relative ${h} overflow-hidden`}>
-      <div className="absolute inset-0 flex">{bands.map((col, k) => <div key={k} className="flex-1" style={{ background: col }} />)}</div>
-      {c && images && ok ? (
-        <img src={imgUrl(c.name, 'art_crop')} alt={c.name} loading="lazy" onError={() => setOk(false)}
-          className="absolute left-1/2 top-1/2 h-[82%] -translate-x-1/2 -translate-y-1/2 rounded-md object-cover shadow-[0_4px_18px_rgba(0,0,0,.55)] ring-1 ring-[#C89B3C]/70" style={{ aspectRatio: '4 / 3' }} />
-      ) : c ? (
-        <div className="absolute inset-0 grid place-items-center px-3">
-          <span className="font-card max-w-full truncate rounded-md bg-[#0D0F12]/80 px-3 py-1.5 text-[15px] font-bold text-stone-50 ring-1 ring-[#C89B3C]/60">{c.name}</span>
-        </div>
-      ) : null}
+    <div className={`relative flex ${h} flex-col overflow-hidden border-[3px] border-black bg-black`}>
+      <div className="relative min-h-0 flex-1 overflow-hidden">
+        {c && images && ok ? (
+          <img src={imgUrl(c.name, 'art_crop')} alt={c.name} loading="lazy" onError={() => setOk(false)} className="absolute inset-0 h-full w-full object-cover object-[50%_25%]" />
+        ) : (
+          <div className="absolute inset-0 flex items-end p-3" style={{ background: `linear-gradient(115deg, ${bands.map((col, k) => `${col}${k === 0 ? '55' : '33'}`).join(', ')}), #14161a` }}>
+            <span className="font-card truncate text-[17px] font-bold text-stone-50 drop-shadow">{c?.name ?? 'Senza comandante'}</span>
+          </div>
+        )}
+      </div>
+      <div className="flex h-[11%] min-h-[9px] gap-0">{bands.map((col, k) => <div key={k} className="flex-1" style={{ background: col }} />)}</div>
     </div>
   )
 }
