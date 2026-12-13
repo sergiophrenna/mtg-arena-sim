@@ -49,7 +49,11 @@ const frameBg = (c?: CardDef) => {
   if (cs.length > 2) return GOLD
   return cs.length === 1 ? M[cs[0]] : `linear-gradient(90deg, ${M[cs[0]]}, ${M[cs[1]]})`
 }
-export const imgUrl = (name: string, v: 'small' | 'normal' | 'art_crop' = 'normal') => `https://api.scryfall.com/cards/named?format=image&version=${v}&exact=${encodeURIComponent(name)}`
+/* versione scelta per ogni carta (id Scryfall della stampa), raccolta dai mazzi salvati */
+export const ART: Record<string, string> = {}
+export const imgUrl = (name: string, v: 'small' | 'normal' | 'art_crop' = 'normal', id = ART[name]) => id
+  ? `https://api.scryfall.com/cards/${id}?format=image&version=${v}`
+  : `https://api.scryfall.com/cards/named?format=image&version=${v}&exact=${encodeURIComponent(name)}`
 /* Scryfall rifiuta le richieste quando sono troppe insieme (429): riprova con pausa crescente prima di passare al solo testo */
 export const retryImg = (e: React.SyntheticEvent<HTMLImageElement>, fail: (v: boolean) => void) => {
   const i = e.currentTarget, k = +(i.dataset.r || 0)
@@ -337,7 +341,7 @@ function TableApp() {
   const starters = useMemo(() => buildStarters(pdhDefaults()), [])
   const [editing, setEditing] = useState<Deck | null>(null)
   const [viewing, setViewing] = useState<Deck | null>(null)
-  const reload = () => listDecks().then(r => { setDecks(r.decks); setWhere(r.where) })
+  const reload = () => listDecks().then(r => { for (const d of [...r.decks].reverse()) Object.assign(ART, d.art || {}); setDecks(r.decks); setWhere(r.where) })
   useEffect(() => { reload() }, [])
   const [t, setT] = useState<Table | null>(null)
   const tRef = useRef<Table | null>(null); tRef.current = t
@@ -484,6 +488,7 @@ function TableApp() {
       {route === 'deck' && viewing && (() => { const own = decks.some(x => x.id === viewing.id && !x.starter); return <DeckView key={viewing.id} deck={viewing} images={images} mine={own} backLabel="Torna ai mazzi" onBack={() => nav('mazzi')}
         onEdit={own ? () => { setEditing(viewing); nav('builder') } : undefined}
         onCopy={own ? undefined : async () => { const c = await saveDeck({ ...viewing, id: newId(), name: viewing.name + ' (mio)', starter: false }); await reload(); setEditing(c); nav('builder') }}
+        onArt={own ? async (name, id) => { const art = { ...(viewing.art || {}) }; if (id) art[name] = id; else { delete art[name]; delete ART[name] } const s = await saveDeck({ ...viewing, art }); setViewing(s); await reload() } : undefined}
         onPlay={() => { try { sessionStorage.setItem('wb-fmt', viewing.fmt); sessionStorage.setItem('wb-pick', viewing.id) } catch { /* */ } nav('gioca') }} /> })()}
       {route === 'mazzi' && <DecksPage decks={decks} starters={starters} images={images} where={where} onView={d => { setViewing(d); window.scrollTo(0, 0); nav('deck') }}
         onEdit={d => { setEditing(d); nav('builder') }} onNew={() => { setEditing(newDeck()); nav('builder') }}
