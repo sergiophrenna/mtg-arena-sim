@@ -35,8 +35,8 @@
     background-attachment: fixed;
   }
   /* Beleren is used when installed on the viewer's computer (it is not distributed with the page); Cinzel otherwise. */
-  .font-display { font-family: 'Beleren', 'Beleren Bold', 'Beleren2016', 'Beleren2016 Bold', 'Alegreya', 'Cinzel', Georgia, serif; }
-  .font-card { font-family: 'Beleren', 'Beleren Bold', 'Beleren2016', 'Beleren2016 Bold', 'Alegreya', 'Cinzel', Georgia, serif; letter-spacing: .01em; }
+  .font-display { font-family: 'Beleren', 'Beleren2016', 'Beleren2016 Bold', 'Beleren Bold', 'Alegreya', 'Cinzel', Georgia, serif; }
+  .font-card { font-family: 'Beleren', 'Beleren2016', 'Beleren2016 Bold', 'Beleren Bold', 'Alegreya', 'Cinzel', Georgia, serif; letter-spacing: .01em; }
   .font-rules { font-family: 'Open Sans', 'Roboto', sans-serif; }
 }
 .no-scrollbar::-webkit-scrollbar { display: none }

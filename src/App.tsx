@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Swords, Shield, Moon, Feather, Zap, Skull, ChevronsRight, HeartPulse, Rabbit, Eye, ArrowUpToLine, Heart, Crown, Bot, User,
   Undo2, Settings2, X, Plus, Minus, Shuffle, Layers, Hand, Maximize2, Copy, ScrollText, Sparkles, Droplet, Users, Wand2,
-  SkipForward, BookOpen, Archive, Check, Ban, Play, Pause, RotateCcw, Search, ImageIcon, MoreVertical, ChevronRight,
+  SkipForward, BookOpen, Archive, Check, Ban, Play, Pause, RotateCcw, Search, ImageIcon, MoreVertical, ChevronRight, Upload,
 } from 'lucide-react'
 import { PlayPage, DecksPage, Builder, buildStarters, type StartSeat } from './pages'
 import { type Deck, listDecks, saveDeck, deleteDeck, newId } from './decks'
@@ -285,9 +285,32 @@ declare global { interface Window { claude?: { use: (n: string) => Promise<unkno
 const ME = Math.random().toString(36).slice(2, 10)
 
 /* ---------------- app ---------------- */
+/* Fonts the viewer loads from their own device: kept only in this browser, never published with the page. */
+const FONT_KEY = 'wb-fonts-v1'
+async function applyFont(name: string, b64: string) {
+  try {
+    const bin = Uint8Array.from(atob(b64), ch => ch.charCodeAt(0))
+    const sc = /small\s*caps/i.test(name), italic = /italic/i.test(name)
+    const face = new FontFace(sc ? 'Beleren SC' : 'Beleren', bin.buffer, { weight: '700', style: italic ? 'italic' : 'normal' })
+    await face.load(); document.fonts.add(face)
+  } catch { /* unreadable font */ }
+}
+export async function loadLocalFonts(files?: FileList | null) {
+  let saved: Record<string, string> = {}
+  try { saved = JSON.parse(localStorage.getItem(FONT_KEY) || '{}') } catch { saved = {} }
+  if (files) for (const f of Array.from(files)) {
+    const buf = new Uint8Array(await f.arrayBuffer()); let s = ''
+    for (let i = 0; i < buf.length; i += 0x8000) s += String.fromCharCode(...buf.subarray(i, i + 0x8000))
+    saved[f.name] = btoa(s)
+  }
+  try { localStorage.setItem(FONT_KEY, JSON.stringify(saved)) } catch { /* storage full or off */ }
+  for (const [n, b] of Object.entries(saved)) await applyFont(n, b)
+  return Object.keys(saved).length
+}
+
 export default function App() {
   const [ready, setReady] = useState(false)
-  useEffect(() => { loadDB().then(() => setReady(true)) }, [])
+  useEffect(() => { loadDB().then(() => setReady(true)); loadLocalFonts() }, [])
   if (!ready) return (
     <div className="grid min-h-screen place-items-center bg-[#0D0F12] text-center">
       <div><Crown className="mx-auto h-8 w-8" style={{ color: GOLD }} /><p className="font-display mt-3 text-[22px] font-bold text-stone-100">WizBattler</p><p className="mt-1 text-[14px] text-stone-400">Carico il database delle carte…</p></div>
@@ -317,6 +340,7 @@ function TableApp() {
   const [menuOpen, setMenuOpen] = useState(false)
   const [deckMenu, setDeckMenu] = useState(false)
   const [endOpen, setEndOpen] = useState(true)
+  const fontInput = useRef<HTMLInputElement>(null)
   const [logOpen, setLogOpen] = useState(false)
   const [zone, setZone] = useState<{ seat: number; z: 'gy' | 'ex' | 'lib' | 'top'; n?: number } | null>(null)
   const [tokenOpen, setTokenOpen] = useState(false)
@@ -425,6 +449,8 @@ function TableApp() {
     <header className="flex flex-wrap items-center gap-3 border-b border-[#C89B3C]/20 px-4 py-2.5">
       <Crown className="h-5 w-5" style={{ color: GOLD }} />
       <span className="font-display text-[19px] font-bold tracking-tight text-stone-50">WizBattler</span>
+      <input ref={fontInput} type="file" accept=".ttf,.otf,.woff,.woff2" multiple className="hidden" onChange={async e => { const n = await loadLocalFonts(e.target.files); setToast(`${n} font caricati in questo browser`); e.target.value = '' }} />
+      <button type="button" onClick={() => fontInput.current?.click()} className="order-last ml-auto inline-flex h-8 items-center gap-1.5 rounded-md px-2.5 text-[12.5px] text-stone-400 hover:bg-white/5" title="Usa un font installato da te (es. Beleren): resta solo in questo browser"><Upload className="h-3.5 w-3.5" />Font titoli</button>
       <nav className="ml-2 flex gap-1">
         {([['gioca', 'Gioca'], ['mazzi', 'Mazzi'], ...(t ? [['tavolo', 'Tavolo']] : [])] as [string, string][]).map(([r, l]) =>
           <button key={r} type="button" onClick={() => nav(r)} className={`h-8 rounded-md px-3 text-[13.5px] font-medium ${route === r || (r === 'mazzi' && route === 'builder') ? 'bg-[#C89B3C] text-[#0D0F12]' : 'text-stone-300 hover:bg-white/5'}`}>{l}</button>)}
@@ -534,6 +560,7 @@ function TableApp() {
                 ['Stappa tutto', () => act('Stappa tutto', false, x => { for (const p of x.seats[view].bf) p.tapped = false }), RotateCcw],
                 ['Esilio', () => setZone({ seat: view, z: 'ex' }), Layers],
                 ['Cerca nel grimorio', () => setZone({ seat: view, z: 'lib' }), Search],
+                ['Font dei titoli dal tuo dispositivo', () => fontInput.current?.click(), Upload],
                 ['Nuovo incontro', () => nav('gioca'), Settings2],
               ] as [string, () => void, typeof Copy][]).map(([l, f, I]) => <button key={l} type="button" onClick={() => { f(); setMenuOpen(false) }} className="flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-left text-[13.5px] text-stone-200 hover:bg-white/5"><I className="h-4 w-4 text-stone-400" />{l}</button>)}
             </div>}
@@ -737,6 +764,7 @@ function TableApp() {
         </div>
       )}
 
+      <input ref={fontInput} type="file" accept=".ttf,.otf,.woff,.woff2" multiple className="hidden" onChange={async e => { const n = await loadLocalFonts(e.target.files); setToast(`${n} font caricati in questo browser`); e.target.value = '' }} />
       {toast && <div className="fixed bottom-24 left-1/2 z-50 -translate-x-1/2 rounded-md border border-[#C89B3C]/50 bg-[#181B20] px-4 py-2 text-[14px] shadow-xl">{toast}</div>}
       <Modal open={expand !== null} onClose={() => setExpand(null)} wide title={expand !== null && <span className="font-display text-[20px] font-bold">{t.seats[expand].name}</span>}>
         {expand !== null && <>

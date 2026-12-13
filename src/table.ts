@@ -10,8 +10,8 @@ export const FMT: Record<Fmt, { name: string; life: number; cmd: number }> = {
 export type PhaseT = 'untap' | 'upkeep' | 'draw' | 'main1' | 'combat' | 'main2' | 'end'
 export const PH: PhaseT[] = ['untap', 'upkeep', 'draw', 'main1', 'combat', 'main2', 'end']
 export const PH_IT: Record<PhaseT, string> = { untap: 'Stappo', upkeep: 'Mantenimento', draw: 'Acquisizione', main1: 'Principale 1', combat: 'Combattimento', main2: 'Principale 2', end: 'Finale' }
-export type BotProfile = 'goldfish' | 'active' | 'interactive'
-export const BOT_IT: Record<BotProfile, string> = { goldfish: 'Goldfish', active: 'Attivo', interactive: 'Interattivo' }
+export type BotProfile = 'goldfish' | 'easy' | 'medium' | 'hard'
+export const BOT_IT: Record<BotProfile, string> = { goldfish: 'Goldfish', easy: 'Bot facile', medium: 'Bot intermedio', hard: 'Bot esperto' }
 
 export interface Perm {
   uid: number; name: string; tapped: boolean; sick: boolean; p1: number; dmg: number
@@ -293,109 +293,243 @@ function damageStep(t: Table, first: boolean) {
   t.seats.forEach((s, i) => { if (s.life !== life[i]) log(t, i, 'life', `${s.name}: ${life[i]} → ${s.life} PV`) })
 }
 
-/* ---------- bots ---------- */
-const value = (p: Perm) => pw(p) + tg(p) + kws(p).length * 1.5 + (p.cmd ? 4 : 0)
+/* ---------- bots ----------
+   Three levels. No bot ever reads another player's hand or library: decisions use only public information
+   (battlefields, life, graveyards, commander damage, spells as they are cast) and the bot's own cards. */
+type Plan = 'aggro' | 'midrange' | 'control' | 'ramp' | 'tokens'
+export const PLAN_IT: Record<Plan, string> = { aggro: 'aggressivo', midrange: 'midrange', control: 'controllo', ramp: 'rampa', tokens: 'pedine' }
+const isRemoval = (c?: CardDef) => !!c && ((c.effect?.kind === 'destroy') || (c.effect?.kind === 'damage' && c.effect.target !== 'opp' && c.effect.target !== 'own'))
+const isCounter = (c?: CardDef) => !!c && /Counter target (?:\w+ )?spell/i.test(c.oracle)
+const isRamp = (c?: CardDef) => !!c && c.type !== 'land' && (!!c.produces?.length || /search your library for (?:a|up to two|two) basic land/i.test(c.oracle))
+const isDraw = (c?: CardDef) => !!c && (c.effect?.kind === 'draw' || /draw (?:two|three|four|\d+) cards/i.test(c.oracle))
+const isTokens = (c?: CardDef) => !!c && /create (?:a|an|two|three|four|X|\d+) [^.]*tokens?/i.test(c.oracle)
+/** Strategy read from the bot's own decklist (all its cards, never the opponents'). */
+export function deckPlan(s: Seat): Plan {
+  const names = [...s.lib, ...s.hand, ...s.gy, ...s.ex, ...s.bf.map(p => p.name), ...s.cmds.map(c => c.name)]
+  const cards = names.map(n => card(n)).filter((c): c is CardDef => !!c && c.type !== 'land')
+  if (!cards.length) return 'midrange'
+  const N = cards.length, share = (f: (c: CardDef) => boolean) => cards.filter(f).length / N
+  const avg = cards.reduce((a, c) => a + cmc(c), 0) / N
+  if (share(c => isRemoval(c) || isCounter(c)) >= 0.18 && share(c => c.type === 'creature') < 0.38) return 'control'
+  if (share(isTokens) >= 0.15) return 'tokens'
+  if (share(isRamp) >= 0.14 && avg >= 3.2) return 'ramp'
+  if (avg <= 2.7 && share(c => c.type === 'creature') >= 0.45) return 'aggro'
+  return 'midrange'
+}
+const planOf = (t: Table, i: number) => { const s = t.seats[i] as Seat & { plan?: Plan }; return (s.plan ||= deckPlan(s)) }
+
+const value = (p: Perm) => pw(p) + tg(p) + kws(p).length * 1.5 + (p.cmd ? 4 : 0) + (has(p, 'flying') ? 1 : 0)
 const fight = (a: Perm, b: Perm) => {
   const hit = (x: Perm, y: Perm, n: number) => n > 0 && (has(x, 'deathtouch') || n >= tg(y) - y.dmg)
   if (fs(a) && !fs(b) && hit(a, b, pw(a))) return { aDies: false, bDies: true }
   if (fs(b) && !fs(a) && hit(b, a, pw(b))) return { aDies: true, bDies: false }
   return { aDies: hit(b, a, pw(b) * (has(b, 'double') ? 2 : 1)), bDies: hit(a, b, pw(a) * (has(a, 'double') ? 2 : 1)) }
 }
-const opponents = (t: Table, i: number) => t.seats.map((s, k) => k).filter(k => k !== i && !t.seats[k].lost && t.seats[k].kind !== 'off')
-const isCounter = (c?: CardDef) => !!c && /Counter target (?:\w+ )?spell/i.test(c.oracle)
-/** An interactive bot may counter a spell cast by an opponent. Returns the bot's name when it does. */
+const opponents = (t: Table, i: number) => t.seats.map((_, k) => k).filter(k => k !== i && !t.seats[k].lost && t.seats[k].kind !== 'off')
+const creatures = (s: Seat) => s.bf.filter(isCreature)
+const power = (ps: Perm[]) => ps.reduce((a, p) => a + pw(p) * (has(p, 'double') ? 2 : 1), 0)
+/** Public threat of a seat: its board, its commander, how close it is to killing someone. */
+const threat = (t: Table, k: number) => { const s = t.seats[k]; return power(creatures(s)) + s.bf.filter(p => p.cmd).length * 4 + s.bf.length * 0.3 }
+const level = (s: Seat) => s.profile
+
+/** Hard bots may counter a spell an opponent casts (a public event). Easy and medium never do. */
 function botCounter(t: Table, caster: number, c: CardDef): string | null {
-  const worth = c.type === 'creature' ? (c.power ?? 0) >= 3 || cmc(c) >= 4 : cmc(c) >= 3
-  if (!worth) return null
   for (const k of opponents(t, caster)) {
-    const b = t.seats[k]; if (b.kind !== 'bot' || b.profile !== 'interactive') continue
+    const b = t.seats[k]; if (b.kind !== 'bot' || level(b) !== 'hard') continue
+    const worth = (c.type === 'creature' && ((c.power ?? 0) >= 4 || cmc(c) >= 5)) || cmc(c) >= 4 || c.canCmd && t.seats[caster].cmds.some(x => x.name === c.name) || isRemoval(c) && b.bf.some(p => p.cmd)
+    if (!worth) continue
     const idx = b.hand.findIndex(n => isCounter(card(n)) && canPay(b, card(n)!.cost))
-    if (idx < 0 || rand(t) > 0.7) continue
+    if (idx < 0) continue
     const cn = b.hand[idx]; pay(b, card(cn)!.cost); b.hand.splice(idx, 1); b.gy.push(cn)
     log(t, k, 'bot', `${b.name} lancia ${cn} e neutralizza ${c.name} di ${t.seats[caster].name}.`)
     return b.name
   }
   return null
 }
-function aiCastAll(t: Table, i: number) {
-  const s = t.seats[i]
-  const castable = () => s.hand.map((n, k) => [card(n)!, k] as const).filter(([c]) => c && c.type !== 'land' && c.type !== 'instant' && !(c.type === 'sorcery' && c.effect?.kind !== 'draw' && !c.effect) && canPay(s, c.cost))
-  for (const slot of s.cmds) if (slot.zone && canPay(s, cmdCost(slot)) && card(slot.name)!.type === 'creature') castCommander(t, i, s.cmds.indexOf(slot))
-  for (let g = 0; g < 20; g++) {
-    const opts = castable().filter(([c]) => c.type === 'creature' || (c.type === 'other' && c.produces) || c.effect?.kind === 'draw' || (c.type === 'other' && c.sim === 0))
-    const pick = opts.sort((a, b) => (+!!b[0].produces - +!!a[0].produces) || cmc(b[0]) - cmc(a[0]))[0]
-    if (!pick) break
-    const res = castFromHand(t, i, pick[1])
-    if (pick[0].effect?.kind === 'draw' && res.ok && !res.countered) draw(t, i, pick[0].effect.amount)
-  }
-}
-function aiRemoval(t: Table, i: number) {
-  const s = t.seats[i]
-  for (let g = 0; g < 3; g++) {
-    const k = s.hand.findIndex(n => { const c = card(n); return c && c.effect && (c.effect.kind === 'destroy' || (c.effect.kind === 'damage' && c.effect.target !== 'opp')) && canPay(s, c.cost) })
-    if (k < 0) return
-    const c = card(s.hand[k])!
-    const targets = opponents(t, i).flatMap(o => t.seats[o].bf.filter(p => isCreature(p) && (c.effect!.kind === 'destroy' || c.effect!.amount >= tg(p) - p.dmg)))
-      .sort((a, b) => value(b) - value(a))
-    if (!targets[0] || value(targets[0]) < 5) return
-    pay(s, c.cost); s.hand.splice(k, 1); s.gy.push(c.name)
-    const f = findPerm(t, targets[0].uid)!
-    log(t, i, 'bot', `${s.name} lancia ${c.name} su ${pname(targets[0])} di ${t.seats[f.i].name}.`)
-    leave(t, targets[0].uid, 'gy')
-  }
-}
+
 function aiLand(t: Table, i: number) {
   const s = t.seats[i]; if (s.landPlayed) return
   const lands = s.hand.map((n, k) => [card(n)!, k] as const).filter(([c]) => c?.type === 'land')
   if (!lands.length) return
-  const need = (m: string) => s.hand.reduce((a, n) => a + ((card(n)?.cost as Record<string, number> | undefined)?.[m] || 0), 0)
-  lands.sort((a, b) => Math.max(0, ...(b[0].produces || []).map(need)) - Math.max(0, ...(a[0].produces || []).map(need)))
+  if (level(s) === 'easy') { castFromHand(t, i, lands[0][1]); return }
+  const have = avail(s)
+  const need = (m: string) => s.hand.reduce((a, n) => a + ((card(n)?.cost as Record<string, number> | undefined)?.[m] || 0), 0) + s.cmds.reduce((a, c) => a + ((card(c.name)?.cost as Record<string, number> | undefined)?.[m] || 0), 0) - (have as Record<string, number>)[m]
+  lands.sort((a, b) => Math.max(-1, ...(b[0].produces || []).map(need)) - Math.max(-1, ...(a[0].produces || []).map(need)) || (b[0].produces?.length || 0) - (a[0].produces?.length || 0))
   castFromHand(t, i, lands[0][1])
 }
-function aiAttack(t: Table, i: number) {
-  const s = t.seats[i], opps = opponents(t, i); if (!opps.length) return
-  const cands = s.bf.filter(p => isCreature(p) && !p.tapped && (!p.sick || has(p, 'haste')) && pw(p) > 0 && !(def(p)?.produces && pw(p) <= 1))
-  // target: the opponent closest to dying, ties broken by the biggest board
-  const score = (o: number) => t.seats[o].life - t.seats[o].bf.filter(isCreature).reduce((a, p) => a + pw(p), 0) * 0.5
-  const target = [...opps].sort((a, b) => score(a) - score(b))[0]
-  const blockers = t.seats[target].bf.filter(p => isCreature(p) && !p.tapped)
-  const total = cands.reduce((a, p) => a + pw(p), 0)
-  const all = total - blockers.length * 2 >= t.seats[target].life
-  for (const p of cands) {
-    const safe = blockers.filter(b => canBlock(b, p)).every(b => { const f = fight(p, b); return !f.aDies || (f.bDies && value(b) >= value(p)) })
-    if (all || safe) p.atk = target
+
+/** Removal at sorcery speed on the biggest public threat. Medium aims only at big things, hard also protects its plan. */
+function aiRemoval(t: Table, i: number, minValue: number) {
+  const s = t.seats[i]
+  for (let g = 0; g < 3; g++) {
+    const k = s.hand.findIndex(n => { const c = card(n); return isRemoval(c) && c!.effect && canPay(s, c!.cost) })
+    if (k < 0) return
+    const c = card(s.hand[k])!
+    const targets = opponents(t, i).flatMap(o => creatures(t.seats[o]).filter(p => c.effect!.kind === 'destroy' || c.effect!.amount >= tg(p) - p.dmg).map(p => ({ p, o })))
+      .sort((a, b) => (value(b.p) + threat(t, b.o) * 0.1) - (value(a.p) + threat(t, a.o) * 0.1))
+    if (!targets[0] || value(targets[0].p) < minValue) return
+    pay(s, c.cost); s.hand.splice(k, 1); s.gy.push(c.name)
+    log(t, i, 'bot', `${s.name} lancia ${c.name} su ${pname(targets[0].p)} di ${t.seats[targets[0].o].name}.`)
+    leave(t, targets[0].p.uid, 'gy')
   }
 }
+/** Interaction kept for the opponents' turns (hard, control and midrange plans): mana to leave open. */
+function reserve(t: Table, i: number) {
+  const s = t.seats[i]; if (level(s) !== 'hard') return 0
+  const plan = planOf(t, i); if (plan === 'aggro' || plan === 'tokens') return 0
+  const held = s.hand.map(n => card(n)!).filter(c => c && (isCounter(c) || (isRemoval(c) && c.type === 'instant')))
+  return held.length ? Math.min(...held.map(cmc)) : 0
+}
+function aiCast(t: Table, i: number, phase: 'main1' | 'main2') {
+  const s = t.seats[i], lv = level(s), plan = planOf(t, i)
+  const total = () => Object.values(avail(s)).reduce((a, n) => a + n, 0)
+  const playable = (c: CardDef) => c.type === 'creature' || c.type === 'other' || c.effect?.kind === 'draw' || (c.type === 'sorcery' && c.effect?.kind === 'damage' && c.effect.target === 'opp')
+  if (lv === 'easy') {   // one random spell per turn, no planning
+    const opts = s.hand.map((n, k) => [card(n)!, k] as const).filter(([c]) => c && c.type !== 'land' && playable(c) && canPay(s, c.cost))
+    if (phase === 'main1' && opts.length) { const [c, k] = opts[Math.floor(rand(t) * opts.length)]; const r = castFromHand(t, i, k); if (r.ok && !r.countered && c.effect?.kind === 'draw') draw(t, i, c.effect.amount) }
+    return
+  }
+  // commander: aggro/midrange/tokens as soon as possible, control and ramp once the board is safe or late
+  for (const slot of s.cmds) {
+    const c = card(slot.name); if (!slot.zone || !c || !canPay(s, cmdCost(slot))) continue
+    const safe = opponents(t, i).every(o => !t.seats[o].hand.length || creatures(t.seats[o]).length <= creatures(s).length + 1) // hand size is public
+    if (lv === 'medium' || plan === 'aggro' || plan === 'midrange' || plan === 'tokens' || safe || t.turn >= 6) castCommander(t, i, s.cmds.indexOf(slot))
+  }
+  for (let g = 0; g < 25; g++) {
+    const keep = phase === 'main1' && lv === 'hard' ? reserve(t, i) : 0
+    const opts = s.hand.map((n, k) => [card(n)!, k] as const).filter(([c]) => c && c.type !== 'land' && playable(c) && canPay(s, c.cost))
+      .filter(([c]) => lv !== 'hard' || total() - cmc(c) >= keep || isRamp(c))
+    if (!opts.length) break
+    const score = (c: CardDef) => {
+      if (lv === 'medium') return cmc(c)                                  // biggest first, wasteful
+      let v = cmc(c) * 2
+      if (isRamp(c) && t.turn <= 6) v += 20
+      if (c.type === 'creature') v += plan === 'aggro' ? 6 + (c.kw?.includes('haste') ? 4 : 0) : plan === 'control' ? -2 : 2
+      if (plan === 'tokens' && isTokens(c)) v += 6
+      if (isDraw(c)) v += plan === 'control' ? 5 : 1
+      if (c.effect?.target === 'opp') v += plan === 'aggro' ? 3 : -4
+      if (c.sim === 2) v -= 3                                            // effect the table has to resolve
+      return v
+    }
+    // hard bots hold non-haste creatures until after combat unless they curve out (keeps information hidden)
+    const pick = opts.filter(([c]) => !(lv === 'hard' && phase === 'main1' && plan === 'control' && c.type === 'creature' && !c.kw?.includes('haste'))).sort((a, b) => score(b[0]) - score(a[0]))[0]
+    if (!pick) break
+    const r = castFromHand(t, i, pick[1])
+    if (r.ok && !r.countered && pick[0].effect?.kind === 'draw') draw(t, i, pick[0].effect.amount)
+    if (r.ok && !r.countered && pick[0].effect?.kind === 'damage' && pick[0].effect.target === 'opp') {
+      const o = [...opponents(t, i)].sort((a, b) => t.seats[a].life - t.seats[b].life)[0]
+      if (o !== undefined) { t.seats[o].life -= pick[0].effect.amount; log(t, i, 'bot', `${pick[0].name}: ${pick[0].effect.amount} danni a ${t.seats[o].name}.`); checkLoss(t) }
+    }
+  }
+}
+
+function aiAttack(t: Table, i: number) {
+  const s = t.seats[i], lv = level(s), plan = planOf(t, i), opps = opponents(t, i); if (!opps.length) return
+  const cands = creatures(s).filter(p => !p.tapped && (!p.sick || has(p, 'haste')) && pw(p) > 0 && !(def(p)?.produces && pw(p) <= 1))
+  if (!cands.length) return
+  if (lv === 'easy') { for (const p of cands) if (rand(t) < 0.6) p.atk = opps[Math.floor(rand(t) * opps.length)]; return }
+  const blockersOf = (o: number) => creatures(t.seats[o]).filter(b => !b.tapped)
+  const safeVs = (p: Perm, o: number) => blockersOf(o).filter(b => canBlock(b, p)).every(b => { const f = fight(p, b); return !f.aDies || (f.bDies && value(b) >= value(p)) || (plan === 'aggro' && lv === 'hard' && f.bDies) })
+  const through = (ps: Perm[], o: number) => { const bl = blockersOf(o).length; return ps.map(p => pw(p) * (has(p, 'double') ? 2 : 1)).sort((a, b) => b - a).slice(bl).reduce((a, n) => a + n, 0) }
+  const cmdLethal = (o: number) => cands.some(p => p.cmd && !blockersOf(o).some(b => canBlock(b, p)) && (t.seats[o].cmdDmg[`${i}|${p.name}`] || 0) + pw(p) >= FMT[t.fmt].cmd)
+  if (lv === 'medium') {
+    const o = [...opps].sort((a, b) => t.seats[a].life - t.seats[b].life)[0]
+    for (const p of cands) if (safeVs(p, o) || through(cands, o) >= t.seats[o].life) p.atk = o
+    return
+  }
+  // hard: lethal first (life or commander damage), then the best target for the plan
+  const lethal = opps.find(o => through(cands, o) >= t.seats[o].life || cmdLethal(o))
+  if (lethal !== undefined) { for (const p of cands) p.atk = lethal; log(t, i, 'bot', `${s.name} vede il colpo letale su ${t.seats[lethal].name}.`); return }
+  const scoreTarget = (o: number) => {
+    const safe = cands.filter(p => safeVs(p, o)), dmg = power(safe)
+    const lead = threat(t, o) - Math.max(...opps.map(x => threat(t, x)))
+    return dmg * (plan === 'aggro' ? 1.5 : 1) + (lead === 0 ? 3 : 0) - t.seats[o].life * (plan === 'aggro' ? 0.3 : 0.05)
+  }
+  const target = [...opps].sort((a, b) => scoreTarget(b) - scoreTarget(a))[0]
+  // keep enough blockers home to survive the biggest counter-attack on the board
+  const crack = Math.max(...opps.map(o => power(creatures(t.seats[o]))))
+  const home = creatures(s).filter(p => !cands.includes(p) || has(p, 'vigilance'))
+  // race: when our clock is faster, trades are fine and everything goes in
+  const myClock = Math.ceil(t.seats[target].life / Math.max(1, power(cands))), theirClock = Math.ceil(s.life / Math.max(1, crack))
+  const racing = myClock <= theirClock || plan === 'aggro'
+  const tradeOk = (p: Perm) => blockersOf(target).filter(b => canBlock(b, p)).every(b => { const f = fight(p, b); return !f.aDies || f.bDies })
+  const attackers = cands.filter(p => safeVs(p, target) || (racing && tradeOk(p)))
+  if (plan !== 'aggro') {
+    const sorted = attackers.filter(p => !has(p, 'vigilance')).sort((a, b) => tg(b) - tg(a))
+    let defense = home.length, keep = 0
+    while (crack - keep * 3 >= s.life - 2 && keep < sorted.length && defense < creatures(s).length) { keep++; defense++ }
+    for (const p of sorted.slice(0, keep)) attackers.splice(attackers.indexOf(p), 1)
+  }
+  for (const p of attackers) p.atk = target
+}
+
+/** Blocks for a defending bot, plus instant removal on an attacker (hard). */
 export function aiBlock(t: Table, d: number) {
-  const me = t.seats[d]
-  const atk = t.seats[t.active].bf.filter(p => p.atk === d).sort((a, b) => pw(b) - pw(a))
-  const free = me.bf.filter(p => isCreature(p) && !p.tapped && p.blk === undefined)
+  const me = t.seats[d], lv = level(me)
+  const atk = () => t.seats[t.active].bf.filter(p => p.atk === d).sort((a, b) => value(b) - value(a))
+  if (lv === 'hard') {
+    const k = me.hand.findIndex(n => { const c = card(n); return c?.type === 'instant' && isRemoval(c) && canPay(me, c.cost) })
+    const list = atk()
+    if (k >= 0 && list.length) {
+      const c = card(me.hand[k])!
+      const tgt = list.find(p => c.effect!.kind === 'destroy' || c.effect!.amount >= tg(p) - p.dmg)
+      if (tgt && (value(tgt) >= 6 || power(list) >= me.life)) {
+        pay(me, c.cost); me.hand.splice(k, 1); me.gy.push(c.name)
+        log(t, d, 'bot', `${me.name} risponde con ${c.name} su ${pname(tgt)}.`)
+        leave(t, tgt.uid, 'gy')
+      }
+    }
+  }
+  const free = creatures(me).filter(p => !p.tapped && p.blk === undefined)
   const used = new Set<number>()
-  for (const a of atk) {
+  const list = atk()
+  if (lv === 'easy') {
+    for (const a of list) { const b = free.find(b => !used.has(b.uid) && canBlock(b, a) && fight(a, b).aDies && !fight(a, b).bDies); if (b && rand(t) < 0.5) { b.blk = a.uid; used.add(b.uid) } }
+    return
+  }
+  for (const a of list) {
     const o = free.filter(b => !used.has(b.uid) && canBlock(b, a)).sort((x, y) => value(x) - value(y))
-    const pick = o.find(b => { const f = fight(a, b); return f.aDies && !f.bDies }) || o.find(b => { const f = fight(a, b); return f.aDies && f.bDies && value(b) <= value(a) })
+    const pick = o.find(b => { const f = fight(a, b); return f.aDies && !f.bDies }) || o.find(b => { const f = fight(a, b); return f.aDies && f.bDies && value(b) <= value(a) + (lv === 'hard' ? 1 : 0) })
     if (pick) { pick.blk = a.uid; used.add(pick.uid) }
   }
-  let incoming = atk.filter(a => !free.some(b => b.blk === a.uid)).reduce((n, a) => n + pw(a), 0)
-  for (const a of atk) {
-    if (incoming < me.life) break
+  if (lv === 'hard') for (const a of list) {     // double blocks that kill without losing both
+    if (free.some(b => b.blk === a.uid) || fs(a)) continue
+    const o = free.filter(b => !used.has(b.uid) && canBlock(b, a))
+    for (let x = 0; x < o.length; x++) for (let y = x + 1; y < o.length; y++) {
+      if (used.has(o[x].uid) || used.has(o[y].uid)) continue
+      const kills = has(o[x], 'deathtouch') || has(o[y], 'deathtouch') || pw(o[x]) + pw(o[y]) >= tg(a) - a.dmg
+      const lethal = (b: Perm) => has(a, 'deathtouch') ? 1 : tg(b) - b.dmg
+      if (kills && pw(a) < lethal(o[x]) + lethal(o[y]) && value(a) >= Math.min(value(o[x]), value(o[y]))) { o[x].blk = a.uid; o[y].blk = a.uid; used.add(o[x].uid); used.add(o[y].uid) }
+    }
+  }
+  // chump only to survive (life or commander damage)
+  const unblocked = () => list.filter(a => !free.some(b => b.blk === a.uid))
+  const danger = () => power(unblocked()) >= me.life - (lv === 'hard' ? 2 : 0) || unblocked().some(a => a.cmd && (me.cmdDmg[`${t.active}|${a.name}`] || 0) + pw(a) >= FMT[t.fmt].cmd)
+  for (const a of [...list].sort((x, y) => pw(y) - pw(x))) {
+    if (!danger()) break
     if (free.some(b => b.blk === a.uid)) continue
     const b = free.filter(b => !used.has(b.uid) && canBlock(b, a)).sort((x, y) => value(x) - value(y))[0]
-    if (b) { b.blk = a.uid; used.add(b.uid); incoming -= pw(a) }
+    if (b) { b.blk = a.uid; used.add(b.uid) }
   }
 }
+
 /** One automatic step for a bot's turn. Returns false while waiting for human blockers. */
 export function botStep(t: Table): boolean {
-  const i = t.active, s = t.seats[i]
-  if (s.profile === 'goldfish') { if (t.phase === 'main1') aiLand(t, i); nextPhase(t); return true }
+  const i = t.active, s = t.seats[i], lv = level(s)
+  if (lv === 'goldfish') { if (t.phase === 'main1') aiLand(t, i); nextPhase(t); return true }
   switch (t.phase) {
-    case 'main1': aiLand(t, i); if (s.profile === 'interactive') aiRemoval(t, i); aiCastAll(t, i); break
+    case 'main1':
+      aiLand(t, i)
+      if (lv === 'hard') aiRemoval(t, i, planOf(t, i) === 'control' ? 4 : 6)
+      else if (lv === 'medium' && rand(t) < 0.5) aiRemoval(t, i, 8)
+      aiCast(t, i, 'main1')
+      break
     case 'combat':
       if (!t.declared) { aiAttack(t, i); declareAttack(t); return true }
       if (t.seats.some((x, k) => !x.ready && s.bf.some(p => p.atk === k))) return false
       if (s.bf.some(p => p.atk !== undefined)) resolveCombat(t)
       break
-    case 'main2': aiCastAll(t, i); break
+    case 'main2': aiCast(t, i, 'main2'); break
   }
   nextPhase(t)
   return true

@@ -69,12 +69,13 @@ function DeckPicker({ label, value, decks, onPick, images }: { label: string; va
 
 /* ---------- play page ---------- */
 export type Opp = 'human' | BotProfile
-const OPP_IT: Record<Opp, string> = { human: 'Altri giocatori', goldfish: 'Bot goldfish', active: 'Bot attivo', interactive: 'Bot interattivo' }
+const OPP_IT: Record<Opp, string> = { human: 'Altri giocatori', goldfish: 'Goldfish', easy: 'Bot facile', medium: 'Bot intermedio', hard: 'Bot esperto' }
 const OPP_DESC: Record<Opp, string> = {
   human: 'Gli altri posti sono umani: stesso schermo, oppure da altri dispositivi con la pagina aperta.',
-  goldfish: 'Il bot non fa niente: misuri in quanti turni il tuo mazzo chiude la partita.',
-  active: 'Il bot gioca terre, creature e il suo comandante, e attacca il giocatore più vicino a perdere.',
-  interactive: 'Come il bot attivo, ma usa le rimozioni che ha in mano e a volte neutralizza le tue magie.',
+  goldfish: 'Il bot gioca solo le terre: misuri in quanti turni il tuo mazzo chiude la partita.',
+  easy: 'Gioca una carta a caso per turno, attacca a casaccio e blocca di rado. Per imparare.',
+  medium: 'Gioca le carte più grosse e attacca quando gli conviene, ma spreca mana, non tiene difese e non interagisce quasi mai. Si batte.',
+  hard: "Legge la strategia del suo mazzo (aggro, midrange, controllo, rampa, pedine) e gioca come un esperto: usa bene il mana, tiene aperte contromagie e rimozioni, fa i conti del combattimento, attacca chi è in testa e cerca il letale anche con i danni da comandante. Non guarda mai la tua mano né il tuo grimorio.",
 }
 export interface StartSeat { name: string; kind: 'human' | 'bot'; profile: BotProfile; deck: Deck }
 export function PlayPage({ decks, starters, images, onStart, onNav, roomInfo }: {
@@ -82,7 +83,7 @@ export function PlayPage({ decks, starters, images, onStart, onNav, roomInfo }: 
 }) {
   const [fmt, setFmt] = useState<Fmt>(() => (sessionStorage.getItem('wb-fmt') as Fmt) || 'edh')
   const [players, setPlayers] = useState(4)
-  const [opp, setOpp] = useState<Opp>('interactive')
+  const [opp, setOpp] = useState<Opp>('medium')
   const [sel, setSel] = useState<Record<number, string>>(() => { try { const id = sessionStorage.getItem('wb-pick'); return (id ? { 0: id } : {}) as Record<number, string> } catch { return {} } })
   useEffect(() => { try { sessionStorage.setItem('wb-fmt', fmt) } catch { /* storage off */ } }, [fmt])
   const pool = [{ group: 'I tuoi mazzi', decks: decks.filter(d => d.fmt === fmt) }, { group: 'Precostruiti', decks: starters.filter(d => d.fmt === fmt) }]
@@ -90,7 +91,7 @@ export function PlayPage({ decks, starters, images, onStart, onNav, roomInfo }: 
   const pick = (i: number) => all.find(d => d.id === sel[i]) || (i === 0 ? all[0] : all[i % Math.max(1, all.length)]) || null
   const seats = Array.from({ length: players }, (_, i) => i)
   const ok = seats.every(i => pick(i))
-  const go = () => onStart(seats.map(i => ({ name: i === 0 ? 'Tu' : opp === 'human' ? `Giocatore ${i + 1}` : `Bot ${i}`, kind: i === 0 || opp === 'human' ? 'human' : 'bot', profile: opp === 'human' ? 'active' : opp, deck: pick(i)! })), fmt)
+  const go = () => onStart(seats.map(i => ({ name: i === 0 ? 'Tu' : opp === 'human' ? `Giocatore ${i + 1}` : `Bot ${i}`, kind: i === 0 || opp === 'human' ? 'human' : 'bot', profile: opp === 'human' ? 'medium' : opp, deck: pick(i)! })), fmt)
   const seg = (on: boolean) => `h-9 flex-1 rounded-md px-3 text-[13.5px] font-medium transition-colors ${on ? 'bg-[#C89B3C] text-[#0D0F12]' : 'text-stone-300 hover:bg-white/5'}`
   return (
     <div className="mx-auto grid max-w-6xl grid-cols-1 gap-5 px-4 py-6 lg:grid-cols-[minmax(0,1fr)_300px]">
@@ -115,7 +116,7 @@ export function PlayPage({ decks, starters, images, onStart, onNav, roomInfo }: 
         <div>
           <div className="mb-1.5 text-[12px] font-semibold text-stone-400">Avversari</div>
           <div className="flex flex-wrap gap-1 rounded-lg border border-white/10 p-1">
-            {(['human', 'goldfish', 'active', 'interactive'] as Opp[]).map(o => <button key={o} type="button" className={seg(opp === o)} onClick={() => setOpp(o)}>{OPP_IT[o]}</button>)}
+            {(['human', 'goldfish', 'easy', 'medium', 'hard'] as Opp[]).map(o => <button key={o} type="button" className={seg(opp === o)} onClick={() => setOpp(o)}>{OPP_IT[o]}</button>)}
           </div>
           <p className="mt-1.5 text-[12.5px] text-stone-500">{OPP_DESC[opp]}</p>
         </div>
