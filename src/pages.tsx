@@ -2,28 +2,27 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowLeft, Bot, Check, ChevronDown, Copy, Crown, Heart, MoreVertical, Pencil, Play, Plus, Search, Trash2, Upload, Users, Wand2, X, Minus, Layers } from 'lucide-react'
 import { CARDS, type CardDef, type Color, COLORS, cmc, findCard } from './cards'
 import { FMT, type Fmt, type BotProfile, BOT_IT, cmdLegalIssues, genDeck } from './table'
-import { type Deck, deckBanner, deckCount, deckIdentity, deckToText, newId } from './decks'
+import { type Deck, deckCount, deckIdentity, deckToText, newId } from './decks'
 import { Pip, Cost, Identity, CardTile, Modal, btn, btnGold, btnLine, btnGhost, GOLD, SEATC, panel, imgUrl } from './App'
 
-/* ---------- deck banner (three panels with color underline) ---------- */
-const COLOR_HEX: Record<string, string> = { W: '#efe6cc', U: '#3a7fd0', B: '#6b5a7a', R: '#cf4a34', G: '#2f8a52' }
+/* ---------- deck banner: flat bands of the identity colors, commander on top ---------- */
+const COLOR_HEX: Record<string, string> = { W: '#F2ECD8', U: '#2F6FC0', B: '#17151A', R: '#C8392B', G: '#2E7D4A' }
 function Banner({ d, images, h = 'h-24' }: { d: Deck; images: boolean; h?: string }) {
-  const cs = deckBanner(d)
+  const c = d.cmds.length ? findCard(d.cmds[0]) : undefined
+  const ci = deckIdentity(d)
+  const bands = ci.length ? ci.map(k => COLOR_HEX[k]) : ['#8a8178']
+  const [ok, setOk] = useState(true)
   return (
-    <div className={`grid ${h} grid-cols-3 overflow-hidden`}>
-      {[0, 1, 2].map(k => {
-        const c = cs[k]
-        const col = c ? (c.ci.length ? c.ci.map(x => COLOR_HEX[x]) : ['#8a8178']) : ['#2a2d33']
-        return (
-          <div key={k} className="relative flex flex-col overflow-hidden bg-[#1d2026]">
-            {c && images ? <img src={imgUrl(c.name, 'art_crop' as 'normal')} alt="" className="min-h-0 flex-1 object-cover" loading="lazy" />
-              : <div className="flex min-h-0 flex-1 items-end p-2" style={{ background: `linear-gradient(160deg, ${col[0]}33, #15171b 75%)` }}>
-                {c && <span className="font-card line-clamp-2 text-[12px] font-bold leading-tight text-stone-100">{c.name}</span>}
-              </div>}
-            <div className="h-1 w-full" style={{ background: col.length > 1 ? `linear-gradient(90deg, ${col.join(',')})` : col[0] }} />
-          </div>
-        )
-      })}
+    <div className={`relative ${h} overflow-hidden`}>
+      <div className="absolute inset-0 flex">{bands.map((col, k) => <div key={k} className="flex-1" style={{ background: col }} />)}</div>
+      {c && images && ok ? (
+        <img src={imgUrl(c.name, 'art_crop')} alt={c.name} loading="lazy" onError={() => setOk(false)}
+          className="absolute left-1/2 top-1/2 h-[82%] -translate-x-1/2 -translate-y-1/2 rounded-md object-cover shadow-[0_4px_18px_rgba(0,0,0,.55)] ring-1 ring-[#C89B3C]/70" style={{ aspectRatio: '4 / 3' }} />
+      ) : c ? (
+        <div className="absolute inset-0 grid place-items-center px-3">
+          <span className="font-card max-w-full truncate rounded-md bg-[#0D0F12]/80 px-3 py-1.5 text-[15px] font-bold text-stone-50 ring-1 ring-[#C89B3C]/60">{c.name}</span>
+        </div>
+      ) : null}
     </div>
   )
 }
@@ -83,7 +82,7 @@ export function PlayPage({ decks, starters, images, onStart, onNav, roomInfo }: 
   const [fmt, setFmt] = useState<Fmt>(() => (sessionStorage.getItem('wb-fmt') as Fmt) || 'edh')
   const [players, setPlayers] = useState(4)
   const [opp, setOpp] = useState<Opp>('interactive')
-  const [sel, setSel] = useState<Record<number, string>>(() => { try { const id = sessionStorage.getItem('wb-pick'); return id ? { 0: id } : {} } catch { return {} } })
+  const [sel, setSel] = useState<Record<number, string>>(() => { try { const id = sessionStorage.getItem('wb-pick'); return (id ? { 0: id } : {}) as Record<number, string> } catch { return {} } })
   useEffect(() => { try { sessionStorage.setItem('wb-fmt', fmt) } catch { /* storage off */ } }, [fmt])
   const pool = [{ group: 'I tuoi mazzi', decks: decks.filter(d => d.fmt === fmt) }, { group: 'Precostruiti', decks: starters.filter(d => d.fmt === fmt) }]
   const all = pool.flatMap(g => g.decks)
