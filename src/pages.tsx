@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowDownUp, CheckCheck, Lock, ArrowLeft, Bot, Check, ChevronDown, Copy, Crown, Heart, MoreVertical, Pencil, Play, Plus, Search, Trash2, Upload, Users, Wand2, X, Minus, Layers } from 'lucide-react'
+import { ArrowDownUp, CheckCheck, Lock, ArrowLeft, Bot, Check, ChevronDown, Copy, Crown, Heart, MoreVertical, Pencil, Play, Plus, Search, Trash2, Upload, Users, Wand2, X, Minus, Layers, Eye } from 'lucide-react'
 import { CARDS, type CardDef, type Color, COLORS, cmc, findCard } from './cards'
 import { FMT, type Fmt, type BotProfile, BOT_IT, cmdLegalIssues, genDeck } from './table'
 import { type Deck, deckCount, deckIdentity, deckToText, newId } from './decks'
+import { DeckView } from './deckview'
 import { Pip, Cost, Identity, CardTile, Modal, btn, btnGold, btnLine, btnGhost, GOLD, SEATC, panel, imgUrl } from './App'
 
 /* ---------- deck banner: commander art over the whole banner, flat identity bands along the bottom ---------- */
@@ -152,7 +153,7 @@ function ColorLetters({ ci }: { ci: Color[] }) {
 type SortK = 'updated' | 'games' | 'rate'
 const rate = (d: Deck) => { const g = (d.w || 0) + (d.l || 0); return g ? (d.w || 0) / g : -1 }
 
-function DeckCard({ d, mine, images, onEdit, onPlay, onCopy, onDelete }: { d: Deck; mine: boolean; images: boolean; onEdit: () => void; onPlay: () => void; onCopy: () => void; onDelete: () => void }) {
+function DeckCard({ d, mine, images, onView, onEdit, onPlay, onCopy, onDelete }: { d: Deck; mine: boolean; images: boolean; onView: () => void; onEdit: () => void; onPlay: () => void; onCopy: () => void; onDelete: () => void }) {
   const [menu, setMenu] = useState(false), [ask, setAsk] = useState(false), [note, setNote] = useState('')
   const ref = useRef<HTMLDivElement>(null)
   useEffect(() => { if (!menu) return; const f = (e: MouseEvent) => { if (!ref.current?.contains(e.target as Node)) { setMenu(false); setAsk(false) } }; window.addEventListener('mousedown', f); return () => window.removeEventListener('mousedown', f) }, [menu])
@@ -160,7 +161,7 @@ function DeckCard({ d, mine, images, onEdit, onPlay, onCopy, onDelete }: { d: De
   return (
     <div className="relative bg-[#C89B3C]/25 p-px" style={chamfer(14)}>
       <div className="flex h-full flex-col bg-[#15171b]" style={chamfer(14)}>
-        <div className="relative">
+        <div className="relative cursor-pointer" onClick={onView} title="Apri il mazzo">
           <Banner d={d} images={images} h="h-36" />
           <span className="absolute left-2.5 top-2.5 inline-flex items-center gap-1.5 bg-black/60 px-2 py-1 text-[12px] font-semibold text-stone-200 backdrop-blur-sm">
             {mine ? <><Lock className="h-3 w-3" />Privato</> : <><Layers className="h-3 w-3" />Precostruito</>}
@@ -168,7 +169,7 @@ function DeckCard({ d, mine, images, onEdit, onPlay, onCopy, onDelete }: { d: De
         </div>
         <div className="flex flex-1 flex-col gap-2.5 px-4 pb-4 pt-3">
           <div className="flex items-start gap-2">
-            <h3 className="font-display min-w-0 flex-1 truncate text-[21px] font-bold leading-tight text-stone-50">{d.name}</h3>
+            <button type="button" onClick={onView} className="font-display min-w-0 flex-1 truncate text-left text-[21px] font-bold leading-tight text-stone-50 hover:text-[#E6C677]">{d.name}</button>
             {mine && g > 0 && <CheckCheck className="mt-1 h-4 w-4 shrink-0 text-emerald-400" />}
           </div>
           <div className="flex items-center gap-2.5 text-[14px] text-stone-400">
@@ -204,8 +205,8 @@ function DeckCard({ d, mine, images, onEdit, onPlay, onCopy, onDelete }: { d: De
   )
 }
 
-export function DecksPage({ decks, starters, images, where, onEdit, onNew, onPlay, onDelete, onCopy }: {
-  decks: Deck[]; starters: Deck[]; images: boolean; where: string; onEdit: (d: Deck) => void; onNew: () => void; onPlay: (d: Deck) => void; onDelete: (d: Deck) => void; onCopy: (d: Deck) => void
+export function DecksPage({ decks, starters, images, where, onView, onEdit, onNew, onPlay, onDelete, onCopy }: {
+  decks: Deck[]; starters: Deck[]; images: boolean; where: string; onView: (d: Deck) => void; onEdit: (d: Deck) => void; onNew: () => void; onPlay: (d: Deck) => void; onDelete: (d: Deck) => void; onCopy: (d: Deck) => void
 }) {
   const [tab, setTab] = useState<'mine' | 'starter'>(decks.length ? 'mine' : 'starter')
   const [q, setQ] = useState('')
@@ -252,7 +253,7 @@ export function DecksPage({ decks, starters, images, where, onEdit, onNew, onPla
         </div>}
       </div>
       <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
-        {list.map(d => <DeckCard key={d.id} d={d} mine={tab === 'mine'} images={images} onEdit={() => onEdit(d)} onPlay={() => onPlay(d)} onCopy={() => onCopy(d)} onDelete={() => onDelete(d)} />)}
+        {list.map(d => <DeckCard key={d.id} d={d} mine={tab === 'mine'} images={images} onView={() => onView(d)} onEdit={() => onEdit(d)} onPlay={() => onPlay(d)} onCopy={() => onCopy(d)} onDelete={() => onDelete(d)} />)}
       </div>
       {!list.length && <div className={`${panel} grid place-items-center gap-2 p-8 text-center text-[14px] text-stone-400`}>{tab === 'mine' && !q && !colors.length ? <>Nessun mazzo salvato.<button type="button" className={btnGold} onClick={onNew}><Plus className="h-4 w-4" />Costruisci il primo</button></> : 'Nessun mazzo corrisponde alla ricerca.'}</div>}
       {tab === 'mine' && <p className="text-[13px] text-stone-500">{where === 'cloud' ? 'I mazzi restano nel tuo spazio privato di questa pagina, da ogni dispositivo.' : 'I mazzi sono salvati in questo browser.'} Il record vittorie–sconfitte si aggiorna quando giochi tu con il mazzo.</p>}
@@ -300,6 +301,7 @@ export function Builder({ initial, images, onSave, onBack, onDelete }: { initial
   const [listText, setListText] = useState('')
   const [msg, setMsg] = useState('')
   const [editName, setEditName] = useState(false)
+  const [preview, setPreview] = useState(false)
   const upd = (f: (x: Deck) => Deck) => { setD(f); setDirty(true); setSaving('idle') }
   const cmds = d.cmds.map(n => findCard(n)).filter(Boolean) as CardDef[]
   const ci = new Set(cmds.flatMap(c => c.ci))
@@ -350,6 +352,7 @@ export function Builder({ initial, images, onSave, onBack, onDelete }: { initial
   }
   const groups = TYPES.map(([label, f]) => ({ label, items: deckCards.filter(e => f(e.c) && !TYPES.slice(0, TYPES.findIndex(t => t[0] === label)).some(t => t[1](e.c))) })).filter(g => g.items.length)
   const n = deckCount(d)
+  if (preview) return <DeckView deck={d} images={images} mine onBack={() => setPreview(false)} backLabel="Torna alla modifica" onEdit={() => setPreview(false)} />
   return (
     <div className="mx-auto flex max-w-[1400px] flex-col gap-3 px-4 py-4">
       <div className="flex flex-wrap items-center gap-2">
@@ -361,6 +364,7 @@ export function Builder({ initial, images, onSave, onBack, onDelete }: { initial
         </div>
         <div className="relative ml-auto flex items-center gap-2">
           {msg && <span className="max-w-[360px] truncate text-[12.5px] text-stone-400" title={msg}>{msg}</span>}
+          <button type="button" className={btnLine} onClick={() => { setPreview(true); window.scrollTo(0, 0) }}><Eye className="h-4 w-4" />Anteprima</button>
           <button type="button" className={btnGold} onClick={save} disabled={saving === 'saving'}>{saving === 'saved' && !dirty ? <><Check className="h-4 w-4" />Salvato</> : <>{saving === 'saving' ? 'Salvo…' : 'Salva'}</>}</button>
           <button type="button" className="grid h-9 w-9 place-items-center rounded-md border border-white/10 text-stone-300 hover:bg-white/5" onClick={() => setMenu(m => !m)} aria-label="Altre azioni"><MoreVertical className="h-4 w-4" /></button>
           {menu && <div className="absolute right-0 top-11 z-40 w-56 rounded-lg border border-[#C89B3C]/40 bg-[#181B20] p-1 shadow-2xl" onMouseLeave={() => setMenu(false)}>

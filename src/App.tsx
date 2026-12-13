@@ -5,6 +5,7 @@ import {
   SkipForward, BookOpen, Archive, Check, Ban, Play, Pause, RotateCcw, Search, ImageIcon, MoreVertical, ChevronRight, Upload,
 } from 'lucide-react'
 import { PlayPage, DecksPage, Builder, buildStarters, type StartSeat } from './pages'
+import { DeckView } from './deckview'
 import { type Deck, listDecks, saveDeck, deleteDeck, newId } from './decks'
 import {
   type CardDef, type Color, COLORS, type KW, KWS, KW_IT, SIM_IT, cmc, findCard, searchCards, loadDB, DB_META, fetchCardOnline, ARCHETYPES,
@@ -320,7 +321,7 @@ export default function App() {
 }
 
 function TableApp() {
-  const readRoute = () => { const h = location.hash.slice(1); return ['gioca', 'mazzi', 'builder', 'tavolo'].includes(h) ? h : 'gioca' }
+  const readRoute = () => { const h = location.hash.slice(1); return ['gioca', 'mazzi', 'builder', 'tavolo', 'deck'].includes(h) ? h : 'gioca' }
   const [route, setRoute] = useState(readRoute)
   useEffect(() => { const f = () => setRoute(readRoute()); window.addEventListener('hashchange', f); return () => window.removeEventListener('hashchange', f) }, [])
   const nav = (r: string) => { if (location.hash.slice(1) !== r) location.hash = r; setRoute(r) }
@@ -328,6 +329,7 @@ function TableApp() {
   const [where, setWhere] = useState('browser')
   const starters = useMemo(() => buildStarters(pdhDefaults()), [])
   const [editing, setEditing] = useState<Deck | null>(null)
+  const [viewing, setViewing] = useState<Deck | null>(null)
   const reload = () => listDecks().then(r => { setDecks(r.decks); setWhere(r.where) })
   useEffect(() => { reload() }, [])
   const [t, setT] = useState<Table | null>(null)
@@ -463,7 +465,7 @@ function TableApp() {
       <button type="button" onClick={() => fontInput.current?.click()} className="order-last ml-auto inline-flex h-8 items-center gap-1.5 rounded-md px-2.5 text-[12.5px] text-stone-400 hover:bg-white/5" title="Usa un font installato da te (es. Beleren): resta solo in questo browser"><Upload className="h-3.5 w-3.5" />Font titoli</button>
       <nav className="ml-2 flex gap-1">
         {([['gioca', 'Gioca'], ['mazzi', 'Mazzi'], ...(t ? [['tavolo', 'Tavolo']] : [])] as [string, string][]).map(([r, l]) =>
-          <button key={r} type="button" onClick={() => nav(r)} className={`h-8 rounded-md px-3 text-[13.5px] font-medium ${route === r || (r === 'mazzi' && route === 'builder') ? 'bg-[#C89B3C] text-[#0D0F12]' : 'text-stone-300 hover:bg-white/5'}`}>{l}</button>)}
+          <button key={r} type="button" onClick={() => nav(r)} className={`h-8 rounded-md px-3 text-[13.5px] font-medium ${route === r || (r === 'mazzi' && (route === 'builder' || route === 'deck')) ? 'bg-[#C89B3C] text-[#0D0F12]' : 'text-stone-300 hover:bg-white/5'}`}>{l}</button>)}
       </nav>
     </header>
   )
@@ -471,7 +473,12 @@ function TableApp() {
   if (route !== 'tavolo' || !t) return (
     <div className="min-h-screen bg-[#0D0F12] text-stone-200">
       {header}
-      {route === 'mazzi' && <DecksPage decks={decks} starters={starters} images={images} where={where}
+      {route === 'deck' && !viewing && (setTimeout(() => nav('mazzi'), 0), null)}
+      {route === 'deck' && viewing && (() => { const own = decks.some(x => x.id === viewing.id && !x.starter); return <DeckView key={viewing.id} deck={viewing} images={images} mine={own} backLabel="Torna ai mazzi" onBack={() => nav('mazzi')}
+        onEdit={own ? () => { setEditing(viewing); nav('builder') } : undefined}
+        onCopy={own ? undefined : async () => { const c = await saveDeck({ ...viewing, id: newId(), name: viewing.name + ' (mio)', starter: false }); await reload(); setEditing(c); nav('builder') }}
+        onPlay={() => { try { sessionStorage.setItem('wb-fmt', viewing.fmt); sessionStorage.setItem('wb-pick', viewing.id) } catch { /* */ } nav('gioca') }} /> })()}
+      {route === 'mazzi' && <DecksPage decks={decks} starters={starters} images={images} where={where} onView={d => { setViewing(d); window.scrollTo(0, 0); nav('deck') }}
         onEdit={d => { setEditing(d); nav('builder') }} onNew={() => { setEditing(newDeck()); nav('builder') }}
         onPlay={d => { try { sessionStorage.setItem('wb-fmt', d.fmt); sessionStorage.setItem('wb-pick', d.id) } catch { /* storage off */ } nav('gioca') }}
         onDelete={async d => { await deleteDeck(d.id); reload() }}
