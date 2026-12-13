@@ -113,25 +113,31 @@ export function needsDecision(g: Game, pi: 0 | 1) {
 }
 
 // ---------- mana ----------
+/** Untapped mana sources: lands, and creatures / artifacts with a simple mana ability (creatures not summoning sick). */
+const sources = (pl: Player) => pl.bf.filter(x => x.card.produces?.length && !x.tapped && (x.card.type !== 'creature' || !x.sick))
 export function avail(pl: Player, onlyUntapped = true) {
-  const a = { W: 0, U: 0, B: 0, R: 0, G: 0 } as Record<Color, number>
-  for (const x of pl.bf) if (x.card.type === 'land' && x.card.produces && (!onlyUntapped || !x.tapped)) a[x.card.produces]++
+  const a = { W: 0, U: 0, B: 0, R: 0, G: 0, C: 0 } as Record<Color | 'C', number>
+  for (const x of onlyUntapped ? sources(pl) : pl.bf.filter(x => x.card.produces?.length)) for (const m of new Set(x.card.produces)) a[m]++
   return a
 }
-export function canPay(pl: Player, c: Cost) {
-  const a = avail(pl); let rest = 0
-  for (const k of COLORS) { const n = c[k] || 0; if (a[k] < n) return false; rest += a[k] - n }
-  return rest >= c.g
-}
-function pay(pl: Player, c: Cost) {
-  const lands = pl.bf.filter(x => x.card.type === 'land' && !x.tapped)
-  for (const k of COLORS) for (let i = 0; i < (c[k] || 0); i++) { const l = lands.find(x => !x.tapped && x.card.produces === k); if (l) l.tapped = true }
-  const demand = (k: Color) => pl.hand.reduce((s, h) => s + (h.cost[k] || 0), 0)
-  for (let i = 0; i < c.g; i++) {
-    const l = lands.filter(x => !x.tapped).sort((a, b) => demand(a.card.produces!) - demand(b.card.produces!))[0]
-    if (l) l.tapped = true
+/** Greedy assignment of sources to pips: scarce pips first, sources with fewest options first. */
+function assign(pl: Player, c: Cost): Perm[] | null {
+  const src = sources(pl).map(x => ({ x, o: new Set(x.card.produces!) }))
+  const pips: string[] = [...COLORS.flatMap(k => Array<string>(c[k] || 0).fill(k)), ...(c.h || [])]
+  pips.sort((a, b) => src.filter(s => [...a].some(k => s.o.has(k as Color))).length - src.filter(s => [...b].some(k => s.o.has(k as Color))).length)
+  const used: Perm[] = []
+  for (const pip of pips) {
+    const opts = src.filter(s => !used.includes(s.x) && [...pip].some(k => s.o.has(k as Color))).sort((a, b) => a.o.size - b.o.size)
+    if (!opts.length) return null
+    used.push(opts[0].x)
   }
+  const demand = (s: { o: Set<string> }) => [...s.o].reduce((n, k) => n + pl.hand.reduce((t, h) => t + ((h.cost as unknown as Record<string, number>)[k] || 0), 0), 0)
+  const rest = src.filter(s => !used.includes(s.x)).sort((a, b) => (+(a.x.card.type === 'creature') - +(b.x.card.type === 'creature')) || demand(a) - demand(b))
+  if (rest.length < c.g) return null
+  return [...used, ...rest.slice(0, c.g).map(s => s.x)]
 }
+export const canPay = (pl: Player, c: Cost) => assign(pl, c) !== null
+function pay(pl: Player, c: Cost) { for (const x of assign(pl, c) || []) x.tapped = true }
 
 // ---------- casting ----------
 export const isMain = (g: Game) => g.phase === 'main1' || g.phase === 'main2'
@@ -139,6 +145,7 @@ export function legalTargets(g: Game, pi: 0 | 1, card: CardDef): Target[] {
   const t = card.effect?.target
   if (!t || t === 'none') return []
   const out: Target[] = []
+  if (t === 'opp') return []
   if (t === 'any') out.push({ kind: 'player', pi: (1 - pi) as 0 | 1 }, { kind: 'player', pi })
   for (const i of [0, 1] as const) for (const x of g.p[i].bf) {
     if (!isCr(x)) continue
@@ -148,13 +155,14 @@ export function legalTargets(g: Game, pi: 0 | 1, card: CardDef): Target[] {
   }
   return out
 }
-export const needsTarget = (c: CardDef) => !!c.effect && c.effect.target !== 'none'
+export const needsTarget = (c: CardDef) => !!c.effect && c.effect.target !== 'none' && c.effect.target !== 'opp'
 export function canCast(g: Game, pi: 0 | 1, card: CardDef) {
   if (g.winner !== null) return false
   const pl = g.p[pi]
   if (card.type === 'land') return g.active === pi && isMain(g) && !pl.landPlayed
   if (card.type !== 'instant' && !(g.active === pi && isMain(g))) return false
   if (!canPay(pl, card.cost)) return false
+  if ((card.type === 'instant' || card.type === 'sorcery') && !card.effect) return true
   if (needsTarget(card) && !legalTargets(g, pi, card).length) return false
   return true
 }
@@ -189,7 +197,18 @@ export function cast(g: Game, pi: 0 | 1, idx: number, target?: Target) {
     log(g, pi, 'spell', `${pl.name} lancia ${desc(pl.bf[pl.bf.length - 1])} [${costStr(card.cost)}]${has(pl.bf[pl.bf.length - 1], 'haste') ? ' — può attaccare subito' : ''}.`)
     return true
   }
+  if (card.type === 'other') {
+    pl.bf.push({ uid: g.uid++, card, tapped: false, sick: true, dmg: 0, dt: false, pp: 0, pt: 0 })
+    log(g, pi, 'spell', `${pl.name} lancia ${card.name} [${costStr(card.cost)}]${card.produces?.length ? ' (fonte di mana)' : ' (effetti non simulati)'}.`)
+    return true
+  }
+  if (!card.effect) {
+    pl.gy.push(card)
+    log(g, pi, 'spell', `${pl.name} lancia ${card.name} [${costStr(card.cost)}]: effetto non simulato.`)
+    return true
+  }
   const e = card.effect!
+  if (e.target === 'opp') target = { kind: 'player', pi: (1 - pi) as 0 | 1 }
   const tn = target ? tname(g, target) : ''
   pl.gy.push(card)
   switch (e.kind) {
@@ -414,22 +433,24 @@ function aiMain(g: Game, ph: Phase) {
     const lands = pl.hand.filter(c => c.type === 'land')
     if (lands.length) {
       const have = avail(pl, false)
-      const need = (k: Color) => pl.hand.reduce((s, c) => s + (c.cost[k] || 0), 0) + (pl.cz?.cost[k] || 0) - have[k]
-      lands.sort((a, b) => need(b.produces!) - need(a.produces!))
+      const need = (k: Color | 'C') => k === 'C' ? -1 : pl.hand.reduce((s, c) => s + (c.cost[k] || 0), 0) + (pl.cz?.cost[k] || 0) - have[k]
+      const val = (l: CardDef) => Math.max(-1, ...(l.produces || []).map(need)) + (l.produces?.length || 0) * 0.1
+      lands.sort((a, b) => val(b) - val(a))
       cast(g, me, idxOf(lands[0]))
     }
   }
-  const burn = () => pl.hand.filter(c => c.effect?.kind === 'damage' && c.effect.target === 'any' && canCast(g, me, c))
+  const burn = () => pl.hand.filter(c => c.effect?.kind === 'damage' && (c.effect.target === 'any' || c.effect.target === 'opp') && canCast(g, me, c))
   if (burn().reduce((s, c) => s + c.effect!.amount, 0) >= opp.life)
     for (const c of burn()) cast(g, me, idxOf(c), { kind: 'player', pi: (1 - me) as 0 | 1 })
   if (g.winner !== null) return
   const minRemoval = prof === 'aggressive' ? 6 : prof === 'defensive' ? 4 : 5
-  for (const c of pl.hand.filter(c => (c.effect?.kind === 'destroy' && c.effect.target === 'creature') || (c.effect?.kind === 'damage' && c.effect.target !== 'own'))) {
+  for (const c of pl.hand.filter(c => (c.effect?.kind === 'destroy' && c.effect.target === 'creature') || (c.effect?.kind === 'damage' && (c.effect.target === 'any' || c.effect.target === 'creature')))) {
     if (!canCast(g, me, c)) continue
     const t = opp.bf.filter(x => isCr(x) && (c.effect!.kind === 'destroy' || c.effect!.amount >= tg(x) - x.dmg))
       .sort((a, b) => (+!!b.cmd - +!!a.cmd) || value(b) - value(a))[0]
     if (t && (t.cmd || value(t) >= minRemoval || has(t, 'flying') || ph === 'main2')) cast(g, me, idxOf(c), { kind: 'perm', uid: t.uid })
   }
+  for (const c of pl.hand.filter(c => c.type === 'other' && c.produces?.length)) if (canCast(g, me, c)) cast(g, me, idxOf(c))
   if (canCastCmd(g, me)) castCmd(g, me)
   for (;;) {
     const c = pl.hand.filter(c => c.type === 'creature' && canCast(g, me, c)).sort((a, b) => cmc(b) - cmc(a))[0]
@@ -439,17 +460,18 @@ function aiMain(g: Game, ph: Phase) {
   if (canCastCmd(g, me)) castCmd(g, me)
   if (ph === 'main2') {
     for (const c of pl.hand.filter(c => c.effect?.kind === 'draw')) if (canCast(g, me, c)) cast(g, me, idxOf(c))
+    for (const c of pl.hand.filter(c => c.type === 'other' || ((c.type === 'instant' || c.type === 'sorcery') && !c.effect))) if (canCast(g, me, c)) cast(g, me, idxOf(c))
     if (pl.life <= (prof === 'defensive' ? 14 : 10)) for (const c of pl.hand.filter(c => c.effect?.kind === 'gain')) if (canCast(g, me, c)) cast(g, me, idxOf(c))
     const faceAt = prof === 'aggressive' ? 10 : prof === 'balanced' ? 6 : 0
     if (opp.life <= faceAt || (prof !== 'defensive' && !pl.hand.some(c => c.type === 'creature')))
-      for (const c of burn()) if (!opp.bf.some(x => isCr(x) && c.effect!.amount >= tg(x))) cast(g, me, idxOf(c), { kind: 'player', pi: (1 - me) as 0 | 1 })
+      for (const c of burn()) if (c.effect!.target === 'opp' || !opp.bf.some(x => isCr(x) && c.effect!.amount >= tg(x))) cast(g, me, idxOf(c), { kind: 'player', pi: (1 - me) as 0 | 1 })
   }
 }
 
 const pw2 = (x: Perm) => pw(x) * (has(x, 'double') ? 2 : 1)
 function aiAttack(g: Game): number[] {
   const me = g.active, opp = g.p[1 - me], prof: Profile = g.turn > g.maxTurns / 2 ? 'aggressive' : g.p[me].profile
-  const cands = g.p[me].bf.filter(x => canAttack(g, x, me) && pw(x) > 0)
+  const cands = g.p[me].bf.filter(x => canAttack(g, x, me) && pw(x) > 0 && !(x.card.produces?.length && pw(x) <= 1))
   const blockers = opp.bf.filter(x => isCr(x) && !x.tapped)
   const ok = (a: Perm, b: Perm) => {
     const f = fight(a, b)

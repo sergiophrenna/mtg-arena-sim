@@ -2,11 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Swords, Shield, Moon, Feather, Zap, Skull, ChevronsRight, HeartPulse, Rabbit, Eye, ArrowUpToLine, Sparkles,
   Heart, Crown, Info, Flame, Play, Pause, SkipForward, FastForward, Dices, Settings2, RotateCcw, Undo2, Copy,
-  Bot, User, Layers, Hand, Plus, Minus, Pencil, X, BarChart3, Crown as CrownI,
+  Bot, User, Layers, Hand, Plus, Minus, X, BarChart3, Crown as CrownI, Wand2,
 } from 'lucide-react'
 import {
-  ARCHETYPES, CARDS, type CardDef, type CardType, type Color, COLORS, type Entry, type KW, KWS, KW_IT, TYPE_IT, colorsOf, costStr, effectText,
-  parseCost, type EffectKind, type TargetKind, type Format, deckFor, cardById,
+  ARCHETYPES, type CardDef, type Color, COLORS, type Entry, type KW, KW_IT, TYPE_IT, colorsOf, effectText,
+  type Format, deckFor, findCard, searchCards, commanderDeck, loadDB, DB_META, SIM_IT,
 } from './cards'
 import {
   type Game, type PlayerCfg, type Perm, type Phase, PHASES, PHASE_IT, type LogE, type Target, type SimStats, newGame, advance, runTurn, runGame, simulate,
@@ -32,7 +32,7 @@ const KW_AB: Record<KW, string> = { flying: 'Vol', reach: 'Rag', first: 'AI', do
 
 const arch = (id: string) => ARCHETYPES.find(a => a.id === id)!
 const mkCfg = (name: string, a: string, bot: boolean, f: Format = 'standard', profile: Profile = 'balanced'): PlayerCfg =>
-  ({ name, life: f === 'commander' ? 40 : 20, bot, archetype: a, library: deckFor(arch(a), f), hand: [], field: [], profile, commander: cardById(arch(a).commander)! })
+  ({ name, life: f === 'commander' ? 40 : 20, bot, archetype: a, library: deckFor(arch(a), f), hand: [], field: [], profile, commander: findCard(arch(a).commander)! })
 
 /* Mana symbols from the Mana font (Andrew Gioia, OFL/MIT), loaded from jsDelivr. */
 function Pip({ c, n, size = 15 }: { c: Color | 'C'; n?: number; size?: number }) {
@@ -44,6 +44,7 @@ function Cost({ card }: { card: CardDef }) {
   return (
     <span className="flex gap-0.5">
       {card.cost.g > 0 && <Pip c="C" n={card.cost.g} />}
+      {(card.cost.h || []).map((h, i) => <i key={'h' + i} className={`ms ms-cost ms-shadow ms-${h.toLowerCase()}`} style={{ fontSize: 15 }} aria-label={h} />)}
       {COLORS.flatMap(k => Array.from({ length: card.cost[k] || 0 }, (_, i) => <Pip key={k + i} c={k} />))}
     </span>
   )
@@ -56,6 +57,7 @@ const frame = (card: CardDef) => {
 }
 
 /* ---------------- battlefield creature ---------------- */
+const Produces = ({ c }: { c: CardDef }) => <span className="flex gap-0.5">{(c.produces || []).map(m => <Pip key={m} c={m} size={13} />)}</span>
 function CreatureCard({ p, state, onClick, sub }: {
   p: Perm; onClick?: () => void; sub?: string
   state: { attacking: boolean; blocking: boolean; selected: boolean; targetable: boolean; actionable: boolean }
@@ -70,7 +72,7 @@ function CreatureCard({ p, state, onClick, sub }: {
         ${p.tapped ? 'rotate-[7deg] opacity-55 saturate-50' : ''}
         ${state.actionable || state.targetable ? 'cursor-pointer hover:-translate-y-0.5' : 'cursor-default'}
         ${state.targetable ? 'animate-pulse' : ''} bg-[#1d1815]`}
-      style={{ boxShadow: ring }} aria-label={p.card.name}>
+      style={{ boxShadow: ring }} aria-label={p.card.name} title={`${p.card.name}\n${p.card.typeLine}\n\n${p.card.oracle}\n\n${SIM_IT[p.card.sim]}`}>
       <div className="h-1.5 w-full" style={{ background: frame(p.card) }} />
       <div className="flex items-start justify-between gap-1 px-1.5 pt-1">
         <span className="font-card line-clamp-2 text-[12px] font-bold leading-tight text-stone-100">{p.card.name}</span>
@@ -105,17 +107,18 @@ function CreatureCard({ p, state, onClick, sub }: {
 
 function HandCard({ c, playable, onClick, active }: { c: CardDef; playable: boolean; onClick?: () => void; active?: boolean }) {
   return (
-    <button type="button" onClick={onClick} disabled={!playable}
+    <button type="button" onClick={onClick} disabled={!playable} title={`${c.name}\n${c.typeLine}\n\n${c.oracle}\n\n${SIM_IT[c.sim]}`}
       className={`relative flex h-[108px] w-[96px] shrink-0 flex-col overflow-hidden rounded-md border bg-[#211b17] text-left transition-all duration-150
         ${playable ? 'border-stone-400/70 hover:-translate-y-1 hover:border-stone-200' : 'border-stone-700/60 opacity-50'}
         ${active ? 'ring-2 ring-amber-300' : ''}`}>
       <div className="h-1.5 w-full" style={{ background: frame(c) }} />
       <div className="font-card px-1.5 pt-1 text-[11.5px] font-bold leading-tight text-stone-100 line-clamp-2">{c.name}</div>
+      {c.sim > 0 && <span className={`absolute right-1 top-2.5 h-2 w-2 rounded-full ${c.sim === 1 ? 'bg-amber-300' : 'bg-stone-500'}`} title={SIM_IT[c.sim]} />}
       <div className="px-1.5 pt-0.5"><Cost card={c} /></div>
       <div className="mt-auto px-1.5 pb-1.5 text-[10.5px] leading-snug text-stone-400">
         {c.type === 'creature' ? <span className="font-semibold text-stone-200 tabular-nums">{c.power}/{c.toughness}{c.kw?.length ? ' · ' + c.kw.map(k => KW_AB[k]).join(' ') : ''}</span>
-          : c.type === 'land' ? <span className="flex items-center gap-1">Terra <Pip c={c.produces!} /></span>
-            : <span className="font-rules line-clamp-3 text-[12.5px] text-stone-300">{effectText(c)}</span>}
+          : c.type === 'land' ? <span className="flex items-center gap-1">Terra <Produces c={c} /></span>
+            : <span className="font-rules line-clamp-3 text-[12.5px] text-stone-300">{effectText(c) || (c.produces ? 'Fonte di mana' : c.typeLine.split(' — ')[0])}</span>}
       </div>
     </button>
   )
@@ -135,7 +138,7 @@ function Zone({ g, pi, top, ui }: {
   const pl = g.p[pi]
   const [gyOpen, setGyOpen] = useState(false)
   const creatures = pl.bf.filter(x => x.card.type === 'creature')
-  const lands = pl.bf.filter(x => x.card.type === 'land')
+  const lands = pl.bf.filter(x => x.card.type === 'land' || x.card.type === 'other')
   const tot = avail(pl, false), av = avail(pl)
   const landGroups = useMemo(() => {
     const m = new Map<string, { card: CardDef; n: number; t: number }>()
@@ -166,7 +169,7 @@ function Zone({ g, pi, top, ui }: {
         </span>
       </button>
       <div className="flex items-center gap-1.5" aria-label="Mana disponibile">
-        {COLORS.filter(c => tot[c]).map(c => (
+        {[...COLORS, 'C' as const].filter(c => tot[c]).map(c => (
           <span key={c} className="flex items-center gap-1 rounded-full bg-stone-900 py-0.5 pl-0.5 pr-2 ring-1 ring-stone-700">
             <Pip c={c} /><span className="text-[13px] font-semibold tabular-nums text-stone-200">{av[c]}<span className="text-stone-500">/{tot[c]}</span></span>
           </span>
@@ -224,7 +227,7 @@ function Zone({ g, pi, top, ui }: {
         <div className="flex flex-wrap gap-1.5">
           {landGroups.map(l => (
             <span key={l.card.id} className="flex items-center gap-1.5 rounded-sm bg-stone-900/80 px-2 py-1 text-[12.5px] text-stone-300 ring-1 ring-stone-800">
-              <Pip c={l.card.produces!} />{l.card.name} ×{l.n}{l.t > 0 && <span className="text-stone-500">· {l.t} tappat{l.t > 1 ? 'e' : 'a'}</span>}
+              <Produces c={l.card} />{l.card.name} ×{l.n}{l.t > 0 && <span className="text-stone-500">· {l.t} tappat{l.t > 1 ? 'e' : 'a'}</span>}
             </span>
           ))}
         </div>
@@ -335,112 +338,81 @@ function CombatLog({ log, names }: { log: LogE[]; names: string[] }) {
 }
 
 /* ---------------- setup ---------------- */
-const blankCard = (): CardDef => ({ id: '', name: 'Nuova creatura', type: 'creature', cost: parseCost('2G'), power: 3, toughness: 3, kw: [] })
-function CardEditor({ init, onSave, onCancel }: { init: CardDef; onSave: (c: CardDef) => void; onCancel: () => void }) {
-  const [c, setC] = useState<CardDef>(init)
-  const [cost, setCost] = useState(costStr(init.cost))
-  const set = (p: Partial<CardDef>) => setC(x => ({ ...x, ...p }))
-  const inp = 'h-10 rounded-md border border-stone-700 bg-stone-950 px-2.5 text-[16px] text-stone-100 outline-none focus:ring-2 focus:ring-red-500'
-  const save = () => {
-    const out: CardDef = { ...c, id: c.id || 'c' + Date.now().toString(36), cost: c.type === 'land' ? { g: 0 } : parseCost(cost) }
-    if (out.type !== 'creature') { delete out.power; delete out.toughness; delete out.kw }
-    if (out.type === 'land') { delete out.effect; out.produces ||= 'G' }
-    if ((out.type === 'instant' || out.type === 'sorcery') && !out.effect) out.effect = { kind: 'damage', amount: 3, target: 'any' }
-    onSave(out)
-  }
+const SimBadge = ({ c }: { c: CardDef }) => c.sim === 0 ? null : (
+  <span title={SIM_IT[c.sim]} className={`shrink-0 rounded-sm px-1 py-px text-[10.5px] font-semibold ${c.sim === 1 ? 'bg-amber-400/15 text-amber-200' : 'bg-stone-700/60 text-stone-300'}`}>{c.sim === 1 ? 'parziale' : 'non sim.'}</span>
+)
+function CardSearch({ onPick, commander, placeholder, label }: { onPick: (c: CardDef) => void; commander?: boolean; placeholder: string; label: string }) {
+  const [q, setQ] = useState('')
+  const [open, setOpen] = useState(false)
+  const res = useMemo(() => q.length >= 2 ? searchCards(q, { commander, limit: 30 }) : [], [q, commander])
   return (
-    <div className="rounded-md border border-stone-700 bg-stone-900/70 p-3">
-      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-        <label className="col-span-2 flex flex-col gap-1 text-[12px] text-stone-400">Nome
-          <input className={inp} value={c.name} onChange={e => set({ name: e.target.value })} /></label>
-        <label className="flex flex-col gap-1 text-[12px] text-stone-400">Tipo
-          <select className={inp} value={c.type} onChange={e => set({ type: e.target.value as CardType, ...(e.target.value === 'creature' && c.power === undefined ? { power: 2, toughness: 2, kw: [] } : {}) })}>
-            {(['creature', 'land', 'instant', 'sorcery'] as CardType[]).map(t => <option key={t} value={t}>{TYPE_IT[t]}</option>)}
-          </select></label>
-        {c.type === 'land' ? (
-          <label className="flex flex-col gap-1 text-[12px] text-stone-400">Produce
-            <select className={inp} value={c.produces || 'G'} onChange={e => set({ produces: e.target.value as Color })}>
-              {COLORS.map(k => <option key={k} value={k}>{k}</option>)}
-            </select></label>
-        ) : (
-          <label className="flex flex-col gap-1 text-[12px] text-stone-400">Costo (es. 2RR)
-            <input className={inp} value={cost} onChange={e => setCost(e.target.value)} /></label>
-        )}
-      </div>
-      {c.type === 'creature' && (
-        <>
-          <div className="mt-2 flex gap-2">
-            <label className="flex flex-col gap-1 text-[12px] text-stone-400">Forza
-              <input type="number" min={0} className={inp + ' w-24'} value={c.power ?? 0} onChange={e => set({ power: +e.target.value })} /></label>
-            <label className="flex flex-col gap-1 text-[12px] text-stone-400">Costituzione
-              <input type="number" min={1} className={inp + ' w-24'} value={c.toughness ?? 1} onChange={e => set({ toughness: Math.max(1, +e.target.value) })} /></label>
-          </div>
-          <div className="mt-2 flex flex-wrap gap-1.5">
-            {KWS.map(k => {
-              const on = c.kw?.includes(k); const I = KW_ICON[k]
-              return <button key={k} type="button" onClick={() => set({ kw: on ? c.kw!.filter(x => x !== k) : [...(c.kw || []), k] })}
-                className={`flex h-9 items-center gap-1 rounded-md px-2.5 text-[13px] font-semibold ring-1 ${on ? 'bg-stone-100 text-stone-950 ring-stone-100' : 'bg-stone-950 text-stone-300 ring-stone-700'}`}>
-                <I className="h-3.5 w-3.5" />{KW_IT[k]}</button>
-            })}
-          </div>
-        </>
-      )}
-      {(c.type === 'instant' || c.type === 'sorcery') && (
-        <div className="mt-2 grid grid-cols-3 gap-2">
-          <label className="flex flex-col gap-1 text-[12px] text-stone-400">Effetto
-            <select className={inp} value={c.effect?.kind || 'damage'} onChange={e => set({ effect: { amount: c.effect?.amount ?? 3, target: c.effect?.target ?? 'any', kind: e.target.value as EffectKind } })}>
-              {([['damage', 'Danni'], ['destroy', 'Distruggi'], ['pump', 'Potenzia +N/+N'], ['gain', 'Guadagna vita'], ['draw', 'Pesca']] as const).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
-            </select></label>
-          <label className="flex flex-col gap-1 text-[12px] text-stone-400">Valore
-            <input type="number" min={0} className={inp} value={c.effect?.amount ?? 3} onChange={e => set({ effect: { kind: c.effect?.kind ?? 'damage', target: c.effect?.target ?? 'any', amount: +e.target.value } })} /></label>
-          <label className="flex flex-col gap-1 text-[12px] text-stone-400">Bersaglio
-            <select className={inp} value={c.effect?.target || 'any'} onChange={e => set({ effect: { kind: c.effect?.kind ?? 'damage', amount: c.effect?.amount ?? 3, target: e.target.value as TargetKind } })}>
-              {([['any', 'Qualsiasi'], ['creature', 'Creatura'], ['attacker', 'Creatura attaccante'], ['own', 'Tua creatura'], ['none', 'Nessuno']] as const).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
-            </select></label>
+    <div className="relative min-w-[220px] flex-1">
+      <label className="flex flex-col gap-1 text-[12px] text-stone-400">{label}
+        <input value={q} onChange={e => { setQ(e.target.value); setOpen(true) }} onFocus={() => setOpen(true)} placeholder={placeholder}
+          className="h-10 rounded-md border border-stone-700 bg-stone-950 px-2.5 text-[16px] text-stone-100 outline-none focus:ring-2 focus:ring-red-500" />
+      </label>
+      {open && res.length > 0 && (
+        <div className="absolute left-0 right-0 z-40 mt-1 max-h-80 overflow-y-auto rounded-md border border-stone-700 bg-stone-900 shadow-2xl">
+          {res.map(c => (
+            <button key={c.id} type="button" onClick={() => { onPick(c); setQ(''); setOpen(false) }} title={c.oracle}
+              className="flex w-full items-center gap-2 border-b border-stone-800 px-2.5 py-2 text-left text-[13.5px] hover:bg-stone-800">
+              <span className="h-6 w-1 shrink-0 rounded-full" style={{ background: frame(c) }} />
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-stone-100">{c.name}</span>
+                <span className="block truncate text-[11.5px] text-stone-500">{c.typeLine}{c.type === 'creature' ? ` · ${c.power}/${c.toughness}` : ''}</span>
+              </span>
+              <SimBadge c={c} />
+              <Cost card={c} />
+            </button>
+          ))}
         </div>
       )}
-      <div className="mt-3 flex justify-end gap-2">
-        <button type="button" onClick={onCancel} className="h-10 rounded-md px-3 text-[14px] text-stone-300 hover:bg-stone-800">Annulla</button>
-        <button type="button" onClick={save} className="h-10 rounded-md bg-red-600 px-4 text-[14px] font-semibold text-white hover:bg-red-500">Salva carta</button>
-      </div>
     </div>
   )
 }
 
 type ZoneKey = 'library' | 'hand' | 'field'
 const ZONE_IT: Record<ZoneKey, string> = { library: 'Mazzo', hand: 'Mano iniziale', field: 'Campo iniziale' }
-function PlayerSetup({ c, onChange, pool, onPool, idx, format }: { c: PlayerCfg; idx: number; format: Format; onChange: (c: PlayerCfg) => void; pool: CardDef[]; onPool: (c: CardDef) => void }) {
-  const [editing, setEditing] = useState<{ card: CardDef; zone: ZoneKey } | null>(null)
-  const [pick, setPick] = useState(pool[0]?.id || '')
+function parseList(text: string) {
+  const es: Entry[] = [], miss: string[] = []; let cmdr: CardDef | null = null; let section = ''
+  for (const raw of text.split(/\n/)) {
+    const line = raw.trim(); if (!line) continue
+    const head = line.replace(/[:\s]+$/, '').toLowerCase()
+    if (['commander', 'comandante', 'deck', 'mainboard', 'main', 'sideboard', 'maybeboard', 'companion', 'considering', 'tokens'].includes(head)) { section = head; continue }
+    if (['sideboard', 'maybeboard', 'considering', 'tokens'].includes(section)) continue
+    const m = line.match(/^(\d+)\s*x?\s+(.+)$/i); if (!m) continue
+    const nm = m[2].replace(/\s+\([A-Z0-9]{2,6}\)\s*[\w-]*\s*(\*[A-Z]+\*)?\s*$/i, '').replace(/\s+\*[A-Z]+\*$/, '').replace(/\s+#.*$/, '').trim()
+    const card = findCard(nm)
+    if (!card) { miss.push(nm); continue }
+    if (section === 'commander' || section === 'comandante') { cmdr = card; continue }
+    const e = es.find(x => x.card.id === card.id); if (e) e.n += +m[1]; else es.push({ card, n: +m[1] })
+  }
+  return { es, miss, cmdr }
+}
+function PlayerSetup({ c, onChange, format }: { c: PlayerCfg; idx: number; format: Format; onChange: (c: PlayerCfg) => void }) {
   const [pickZone, setPickZone] = useState<ZoneKey>('library')
   const inp = 'h-10 rounded-md border border-stone-700 bg-stone-950 px-2.5 text-[16px] text-stone-100 outline-none focus:ring-2 focus:ring-red-500'
   const setZone = (z: ZoneKey, es: Entry[]) => onChange({ ...c, [z]: es.filter(e => e.n > 0) })
   const add = (z: ZoneKey, card: CardDef, n = 1) => {
-    const es = [...c[z]]; const e = es.find(x => x.card.id === card.id)
-    if (e) e.n += n; else es.push({ card, n }); setZone(z, es.map(x => ({ ...x })))
-  }
-  const saveCard = (card: CardDef) => {
-    onPool(card)
-    const rep = (es: Entry[]) => es.map(e => e.card.id === card.id ? { ...e, card } : e)
-    const next = { ...c, library: rep(c.library), hand: rep(c.hand), field: rep(c.field) }
-    if (![...c.library, ...c.hand, ...c.field].some(e => e.card.id === card.id)) next[editing!.zone] = [...next[editing!.zone], { card, n: 1 }]
-    onChange(next); setEditing(null)
+    const es = c[z].map(x => ({ ...x })); const e = es.find(x => x.card.id === card.id)
+    if (e) e.n += n; else es.push({ card, n }); setZone(z, es)
   }
   const count = (z: ZoneKey) => c[z].reduce((s, e) => s + e.n, 0)
   const [listText, setListText] = useState('')
   const [listMsg, setListMsg] = useState('')
   const importList = () => {
-    const es: Entry[] = [], miss: string[] = []
-    for (const line of listText.split(/\n/)) {
-      const m = line.trim().match(/^(\d+)\s*x?\s+(.+)$/i); if (!m) continue
-      const nm = m[2].trim().toLowerCase(), card = pool.find(p => p.name.toLowerCase() === nm)
-      if (!card) { miss.push(m[2].trim()); continue }
-      const e = es.find(x => x.card.id === card.id); if (e) e.n += +m[1]; else es.push({ card, n: +m[1] })
-    }
-    if (es.length) onChange({ ...c, library: es })
-    setListMsg(`${es.reduce((a, e) => a + e.n, 0)} carte importate${miss.length ? `. Non riconosciute (creale con "Crea carta"): ${miss.join(', ')}` : ''}`)
+    const { es, miss, cmdr } = parseList(listText)
+    if (es.length) onChange({ ...c, library: es, hand: [], field: [], ...(cmdr ? { commander: cmdr } : {}) })
+    setListMsg(`${es.reduce((a, e) => a + e.n, 0)} carte importate${cmdr ? `, comandante ${cmdr.name}` : ''}${miss.length ? `. Nomi non trovati: ${miss.join(', ')}` : ''}`)
   }
-  const exportList = async () => { try { await navigator.clipboard.writeText(c.library.map(e => `${e.n} ${e.card.name}`).join('\n')); setListMsg('Lista copiata') } catch { setListMsg('Copia non consentita') } }
+  const exportList = async () => {
+    const txt = (format === 'commander' && c.commander ? `Commander\n1 ${c.commander.name}\n\nDeck\n` : '') + c.library.map(e => `${e.n} ${e.card.name}`).join('\n')
+    try { await navigator.clipboard.writeText(txt); setListMsg('Lista copiata') } catch { setListMsg('Copia non consentita') }
+  }
+  const all = [...c.library, ...c.hand, ...c.field]
+  const sims = [0, 1, 2].map(s => all.filter(e => e.card.sim === s && e.card.type !== 'land').reduce((a, e) => a + e.n, 0))
+  const outside = format === 'commander' && c.commander ? all.filter(e => !e.card.ci.every(k => c.commander!.ci.includes(k))) : []
+  const dupes = format === 'commander' ? all.filter(e => e.n > 1 && !e.card.typeLine.startsWith('Basic')) : []
   return (
     <div className="flex flex-col gap-4">
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-[minmax(0,1fr)_auto_auto]">
@@ -459,84 +431,89 @@ function PlayerSetup({ c, onChange, pool, onPool, idx, format }: { c: PlayerCfg;
             <input type="number" min={1} className={inp + ' w-20'} value={c.life} onChange={e => onChange({ ...c, life: Math.max(1, +e.target.value) })} aria-label="Punti vita personalizzati" />
           </div></div>
       </div>
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-        <div className="flex flex-col gap-1 text-[12px] text-stone-400">Comportamento del bot in combattimento
-          <div className="flex rounded-md bg-stone-950 p-0.5 ring-1 ring-stone-700">
-            {(['aggressive', 'balanced', 'defensive'] as Profile[]).map(pf => <button key={pf} type="button" onClick={() => onChange({ ...c, profile: pf })}
-              className={`h-9 flex-1 rounded px-2 text-[14px] font-semibold ${c.profile === pf ? 'bg-stone-100 text-stone-950' : 'text-stone-400'}`}>{PROFILE_IT[pf]}</button>)}
-          </div>
-          <span className="text-[12px] leading-snug text-stone-500">{{
-            aggressive: 'Attacca accettando scambi alla pari, non tiene bloccanti a casa, usa i Fulmini in faccia sotto i 10 PV.',
-            balanced: 'Attacca solo se non perde la creatura gratis, blocca per scambi favorevoli, tiene difese se perde la corsa.',
-            defensive: 'Attacca solo senza rischi, scambia volentieri, fa doppi blocchi e blocchi di sacrificio sopra i 5 PV di margine.',
-          }[c.profile]}</span>
+      <div className="flex flex-col gap-1 text-[12px] text-stone-400">Comportamento del bot in combattimento
+        <div className="flex max-w-xl rounded-md bg-stone-950 p-0.5 ring-1 ring-stone-700">
+          {(['aggressive', 'balanced', 'defensive'] as Profile[]).map(pf => <button key={pf} type="button" onClick={() => onChange({ ...c, profile: pf })}
+            className={`h-9 flex-1 rounded px-2 text-[14px] font-semibold ${c.profile === pf ? 'bg-stone-100 text-stone-950' : 'text-stone-400'}`}>{PROFILE_IT[pf]}</button>)}
         </div>
-        {format === 'commander' && (
-          <label className="flex flex-col gap-1 text-[12px] text-stone-400">Comandante
-            <select className={inp} value={c.commander?.id || ''} onChange={e => onChange({ ...c, commander: pool.find(p => p.id === e.target.value) || null })}>
-              {pool.filter(p => p.type === 'creature').map(p => <option key={p.id} value={p.id}>{p.name} — {costStr(p.cost)} {p.power}/{p.toughness}</option>)}
-            </select>
-            <span className="text-[12px] leading-snug text-stone-500">Parte dalla zona di comando. Ogni rilancio costa 2 in più. Chi subisce 21 danni dallo stesso comandante perde.</span>
-          </label>
-        )}
+        <span className="text-[12px] leading-snug text-stone-500">{{
+          aggressive: 'Attacca accettando scambi alla pari, non tiene bloccanti a casa, usa il burn in faccia sotto i 10 PV.',
+          balanced: 'Attacca solo se non perde la creatura gratis, blocca per scambi favorevoli, tiene difese se perde la corsa.',
+          defensive: 'Attacca solo senza rischi, scambia volentieri, fa doppi blocchi e blocchi di sacrificio sopra i 5 PV di margine.',
+        }[c.profile]}</span>
       </div>
+      {format === 'commander' && (
+        <div className="rounded-md bg-amber-300/5 p-3 ring-1 ring-amber-300/30">
+          <div className="flex flex-wrap items-end gap-3">
+            <div className="flex min-w-[220px] flex-col gap-1">
+              <span className="flex items-center gap-1.5 text-[12px] text-amber-200"><CrownI className="h-3.5 w-3.5" />Comandante</span>
+              {c.commander ? (
+                <span className="flex items-center gap-2 text-[15px] font-semibold text-stone-100" title={c.commander.oracle}>
+                  {c.commander.name}<Cost card={c.commander} /><SimBadge c={c.commander} />
+                </span>
+              ) : <span className="text-[14px] text-stone-400">Nessuno</span>}
+            </div>
+            <CardSearch commander label="Cambia comandante (leggende ammesse in Commander)" placeholder="es. Atraxa, Krenko, Edgar Markov" onPick={card => onChange({ ...c, commander: card })} />
+            {c.commander && <button type="button" onClick={() => onChange({ ...c, library: commanderDeck(c.commander!), hand: [], field: [] })}
+              className="flex h-10 items-center gap-1.5 rounded-md px-3 text-[14px] font-semibold text-amber-100 ring-1 ring-amber-300/50 hover:bg-amber-300/10"><Wand2 className="h-4 w-4" />Genera 99 carte automatiche</button>}
+          </div>
+          <p className="mt-2 text-[12px] leading-snug text-stone-500">Parte dalla zona di comando, ogni rilancio costa 2 in più, 21 danni dallo stesso comandante fanno perdere. Il mazzo automatico prende le carte simulate meglio nell'identità di colore del comandante: per un test vero importa la tua lista.</p>
+        </div>
+      )}
       <div>
-        <div className="mb-1.5 text-[12px] text-stone-400">Archetipo preimpostato</div>
+        <div className="mb-1.5 text-[12px] text-stone-400">Mazzo preimpostato</div>
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
           {ARCHETYPES.map(a => (
-            <button key={a.id} type="button" onClick={() => onChange({ ...c, archetype: a.id, library: deckFor(a, format), hand: [], field: [], commander: cardById(a.commander)! })}
+            <button key={a.id} type="button" onClick={() => onChange({ ...c, archetype: a.id, library: deckFor(a, format), hand: [], field: [], commander: findCard(a.commander) || null })}
               className={`flex flex-col items-start gap-1 rounded-md p-3 text-left ring-1 transition-colors ${c.archetype === a.id ? 'bg-stone-800 ring-stone-300' : 'bg-stone-950 ring-stone-800 hover:ring-stone-600'}`}>
               <span className="flex items-center gap-1.5 font-semibold text-stone-100">{a.colors.map(k => <Pip key={k} c={k} />)}{a.name}</span>
-              <span className="text-[12.5px] text-stone-400">{a.blurb}</span>
+              <span className="text-[12.5px] text-stone-400">{a.blurb}{format === 'commander' ? ` · ${a.commander}` : ''}</span>
             </button>
           ))}
         </div>
       </div>
-      <div className="flex flex-wrap items-end gap-2 rounded-md bg-stone-950/60 p-3 ring-1 ring-stone-800">
-        <label className="flex min-w-[180px] flex-1 flex-col gap-1 text-[12px] text-stone-400">Aggiungi carta
-          <select className={inp} value={pick} onChange={e => setPick(e.target.value)}>
-            {pool.map(p => <option key={p.id} value={p.id}>{p.name} — {TYPE_IT[p.type]}{p.type === 'creature' ? ` ${p.power}/${p.toughness}` : ''}</option>)}
-          </select></label>
-        <label className="flex flex-col gap-1 text-[12px] text-stone-400">In
-          <select className={inp} value={pickZone} onChange={e => setPickZone(e.target.value as ZoneKey)}>
-            {(Object.keys(ZONE_IT) as ZoneKey[]).map(z => <option key={z} value={z}>{ZONE_IT[z]}</option>)}
-          </select></label>
-        <button type="button" onClick={() => { const p = pool.find(x => x.id === pick); if (p) add(pickZone, p) }}
-          className="flex h-10 items-center gap-1 rounded-md bg-stone-100 px-3 text-[14px] font-semibold text-stone-950 hover:bg-white"><Plus className="h-4 w-4" />Aggiungi</button>
-        <button type="button" onClick={() => setEditing({ card: blankCard(), zone: pickZone })}
-          className="flex h-10 items-center gap-1 rounded-md px-3 text-[14px] font-semibold text-stone-200 ring-1 ring-stone-600 hover:bg-stone-800"><Pencil className="h-4 w-4" />Crea carta</button>
-      </div>
-      <details className="rounded-md bg-stone-950/60 ring-1 ring-stone-800">
-        <summary className="cursor-pointer px-3 py-2.5 text-[14px] font-semibold text-stone-200">Importa o esporta la lista del mazzo</summary>
+      <details className="rounded-md bg-stone-950/60 ring-1 ring-stone-800" open>
+        <summary className="cursor-pointer px-3 py-2.5 text-[14px] font-semibold text-stone-200">Importa la tua lista (Moxfield, Archidekt, MTG Arena)</summary>
         <div className="flex flex-col gap-2 px-3 pb-3">
-          <textarea value={listText} onChange={e => setListText(e.target.value)} rows={6} placeholder={'4 Fulmine\n3 Goblin Guida\n9 Montagna'}
+          <textarea value={listText} onChange={e => setListText(e.target.value)} rows={6} placeholder={'Commander\n1 Glissa, the Traitor\n\nDeck\n4 Lightning Bolt\n1 Sol Ring (C21) 263\n20 Mountain'}
             className="rounded-md border border-stone-700 bg-stone-950 p-2.5 font-mono text-[14px] text-stone-100 outline-none focus:ring-2 focus:ring-red-500" />
           <div className="flex flex-wrap items-center gap-2">
             <button type="button" onClick={importList} className="h-10 rounded-md bg-stone-100 px-3 text-[14px] font-semibold text-stone-950 hover:bg-white">Sostituisci il mazzo</button>
             <button type="button" onClick={exportList} className="flex h-10 items-center gap-1.5 rounded-md px-3 text-[14px] font-semibold text-stone-200 ring-1 ring-stone-600 hover:bg-stone-800"><Copy className="h-4 w-4" />Copia lista attuale</button>
             <span className="text-[13px] text-stone-400">{listMsg}</span>
           </div>
-          <p className="text-[12px] text-stone-500">Una carta per riga, formato "numero nome". Si riconoscono le carte del catalogo e quelle create da te.</p>
+          <p className="text-[12px] text-stone-500">Nomi inglesi ufficiali, una carta per riga ("4 Lightning Bolt"). Codici di set e numeri di collezione vengono ignorati, il sideboard pure.</p>
         </div>
       </details>
-      {editing && <CardEditor key={editing.card.id + idx} init={editing.card} onSave={saveCard} onCancel={() => setEditing(null)} />}
+      <div className="flex flex-wrap items-end gap-2 rounded-md bg-stone-950/60 p-3 ring-1 ring-stone-800">
+        <CardSearch label={`Cerca tra ${DB_META.count.toLocaleString('it-IT')} carte`} placeholder="Nome inglese, es. Lightning Bolt" onPick={card => add(pickZone, card)} />
+        <label className="flex flex-col gap-1 text-[12px] text-stone-400">Aggiungi in
+          <select className={inp} value={pickZone} onChange={e => setPickZone(e.target.value as ZoneKey)}>
+            {(Object.keys(ZONE_IT) as ZoneKey[]).map(z => <option key={z} value={z}>{ZONE_IT[z]}</option>)}
+          </select></label>
+      </div>
+      <div className="flex flex-wrap gap-x-4 gap-y-1 text-[12.5px] tabular-nums text-stone-400">
+        <span>Magie e permanenti: <b className="text-emerald-300">{sims[0]} simulati</b> · <b className="text-amber-200">{sims[1]} in parte</b> · <b className="text-stone-300">{sims[2]} non simulati</b></span>
+        {outside.length > 0 && <span className="text-red-300">{outside.length} carte fuori dall'identità di colore del comandante</span>}
+        {dupes.length > 0 && <span className="text-red-300">{dupes.length} carte non base in più copie (Commander è singleton)</span>}
+      </div>
       <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
         {(Object.keys(ZONE_IT) as ZoneKey[]).map(z => (
           <div key={z} className="rounded-md bg-stone-950/60 ring-1 ring-stone-800">
             <div className="flex items-center justify-between border-b border-stone-800 px-3 py-2 text-[13px] font-semibold text-stone-200">
               {ZONE_IT[z]}<span className="tabular-nums text-stone-500">{count(z)}</span></div>
-            <div className="max-h-72 overflow-y-auto">
+            <div className="max-h-80 overflow-y-auto">
               {c[z].map(e => (
-                <div key={e.card.id} className="flex items-center gap-1.5 border-b border-stone-900 px-2 py-1.5 text-[13px]">
+                <div key={e.card.id} title={e.card.oracle} className="flex items-center gap-1.5 border-b border-stone-900 px-2 py-1.5 text-[13px]">
                   <span className="h-6 w-1 shrink-0 rounded-full" style={{ background: frame(e.card) }} />
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-stone-100">{e.card.name}</span>
                     <span className="block truncate text-[11.5px] text-stone-500">
-                      {e.card.type === 'creature' ? `${e.card.power}/${e.card.toughness} ${(e.card.kw || []).map(k => KW_AB[k]).join(' ')}` : e.card.type === 'land' ? 'Terra' : effectText(e.card)}
+                      {e.card.type === 'creature' ? `${e.card.power}/${e.card.toughness} ${(e.card.kw || []).map(k => KW_AB[k]).join(' ')}` : e.card.type === 'land' ? 'Terra' : effectText(e.card) || TYPE_IT[e.card.type]}
                     </span>
                   </span>
+                  <SimBadge c={e.card} />
                   <Cost card={e.card} />
-                  <button type="button" aria-label="Modifica" onClick={() => setEditing({ card: e.card, zone: z })} className="grid h-8 w-8 place-items-center rounded text-stone-400 hover:bg-stone-800"><Pencil className="h-3.5 w-3.5" /></button>
                   <button type="button" aria-label="Meno" onClick={() => setZone(z, c[z].map(x => x.card.id === e.card.id ? { ...x, n: x.n - 1 } : x))} className="grid h-8 w-8 place-items-center rounded text-stone-300 hover:bg-stone-800"><Minus className="h-3.5 w-3.5" /></button>
                   <span className="w-5 text-center tabular-nums text-stone-100">{e.n}</span>
                   <button type="button" aria-label="Più" onClick={() => add(z, e.card)} className="grid h-8 w-8 place-items-center rounded text-stone-300 hover:bg-stone-800"><Plus className="h-3.5 w-3.5" /></button>
@@ -660,7 +637,7 @@ function RecordPanel({ rec, onClear }: { rec: Rec[]; onClear: () => void }) {
     </div>
   )
 }
-const BASICS = new Set(['Pianura', 'Isola', 'Palude', 'Montagna', 'Foresta'])
+const BASICS = new Set(['Plains', 'Island', 'Swamp', 'Mountain', 'Forest', 'Wastes'])
 function CardStats({ s, name }: { s: SimStats; name: string }) {
   const base = s.wins[0] / s.n
   const rows = s.cards.filter(c => !BASICS.has(c.name) && c.drawn >= 5)
@@ -731,6 +708,18 @@ function Modal({ open, onClose, title, wide, children }: { open: boolean; onClos
 
 /* ---------------- app ---------------- */
 export default function App() {
+  const [ready, setReady] = useState(!!window.MTG_DB && ARCHETYPES.length > 0)
+  useEffect(() => { loadDB().then(() => setReady(true)) }, [])
+  if (!ready) return (
+    <div className="grid min-h-screen place-items-center px-6 text-center">
+      <div><Swords className="mx-auto h-8 w-8 text-red-500" />
+        <p className="mt-3 font-display text-[22px] font-bold text-stone-100">Arena di combattimento</p>
+        <p className="mt-1 text-[14px] text-stone-400">Carico il database delle carte Magic…</p></div>
+    </div>
+  )
+  return <Game />
+}
+function Game() {
   const [cfg, setCfg] = useState<PlayerCfg[]>([mkCfg('Tu', 'red', false), mkCfg('Bot', 'golgari', true)])
   const [format, setFormat] = useState<Format>('standard')
   const [draftFormat, setDraftFormat] = useState<Format>('standard')
@@ -738,8 +727,6 @@ export default function App() {
   const [seed, setSeed] = useState(1913)
   const [shuffleOn, setShuffleOn] = useState(true)
   const [starter, setStarter] = useState<0 | 1>(0)
-  const [custom, setCustom] = useState<CardDef[]>([])
-  const pool = useMemo(() => [...CARDS.map(c => custom.find(x => x.id === c.id) || c), ...custom.filter(x => !CARDS.some(c => c.id === x.id))], [custom])
   const gRef = useRef<Game>(newGame(cfg, seed, { shuffle: shuffleOn, starter, format }))
   const hist = useRef<Game[]>([])
   const [, setTick] = useState(0)
@@ -863,7 +850,7 @@ export default function App() {
       const a = ARCHETYPES[i]
       setProgress(`Contro ${a.name} (${i + 1}/${ARCHETYPES.length})…`)
       setTimeout(() => {
-        const opp: PlayerCfg = { ...cfg[1], name: a.name, archetype: a.id, library: deckFor(a, format), hand: [], field: [], commander: cardById(a.commander)! }
+        const opp: PlayerCfg = { ...cfg[1], name: a.name, archetype: a.id, library: deckFor(a, format), hand: [], field: [], commander: findCard(a.commander)! }
         out.push({ name: a.name, s: simulate([cfg[0], opp], labN, seed, shuffleOn, format) })
         step(i + 1)
       }, 30)
@@ -908,7 +895,7 @@ export default function App() {
 
   const switchFormat = (f: Format) => {
     setDraftFormat(f)
-    setDraft(d => d.map(c => ({ ...c, life: f === 'commander' ? 40 : 20, library: deckFor(arch(c.archetype), f), commander: c.commander || cardById(arch(c.archetype).commander)! })))
+    setDraft(d => d.map(c => ({ ...c, life: f === 'commander' ? 40 : 20, library: deckFor(arch(c.archetype), f), commander: c.commander || findCard(arch(c.archetype).commander)! })))
   }
   const btn = 'flex h-10 items-center gap-1.5 rounded-md px-3 text-[14px] font-semibold transition-colors disabled:opacity-40'
   const closeSim = useCallback(() => setLabOpen(false), [])
@@ -1008,14 +995,13 @@ export default function App() {
             ))}
           </div>
           {setupTab < 2 ? (
-            <PlayerSetup key={setupTab} idx={setupTab} format={draftFormat} c={draft[setupTab]} pool={pool}
-              onPool={card => setCustom(cs => [...cs.filter(x => x.id !== card.id), card])}
+            <PlayerSetup key={setupTab} idx={setupTab} format={draftFormat} c={draft[setupTab]}
               onChange={c => setDraft(d => d.map((x, i) => i === setupTab ? c : x))} />
           ) : (
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
               <div className="flex flex-col gap-1 text-[12px] text-stone-400 sm:col-span-3">Formato
                 <div className="grid grid-cols-2 gap-2">
-                  {([['standard', 'Standard / Modern', '20 PV, mazzi da 24 carte'], ['commander', 'Commander', '40 PV, mazzi da 48, comandante, danni da comandante e tassa']] as const).map(([k, l, d]) => (
+                  {([['standard', 'Standard / Modern', '20 PV, mazzi da 60 carte'], ['commander', 'Commander', '40 PV, comandante e 99 carte singleton, danni da comandante e tassa']] as const).map(([k, l, d]) => (
                     <button key={k} type="button" onClick={() => switchFormat(k)}
                       className={`flex flex-col items-start gap-0.5 rounded-md p-3 text-left ring-1 ${draftFormat === k ? 'bg-stone-800 ring-stone-300' : 'bg-stone-950 ring-stone-800 hover:ring-stone-600'}`}>
                       <span className="flex items-center gap-1.5 text-[15px] font-semibold text-stone-100">{k === 'commander' && <CrownI className="h-4 w-4 text-amber-300" />}{l}</span>

@@ -1,4 +1,6 @@
+/* Card database: every Magic card from Scryfall (public/cards.js, built by data/build_db.py). */
 export type Color = 'W' | 'U' | 'B' | 'R' | 'G'
+export type Mana = Color | 'C'
 export const COLORS: Color[] = ['W', 'U', 'B', 'R', 'G']
 export type KW = 'flying' | 'reach' | 'first' | 'double' | 'deathtouch' | 'trample' | 'lifelink' | 'haste' | 'vigilance'
 export const KWS: KW[] = ['flying', 'reach', 'first', 'double', 'deathtouch', 'trample', 'lifelink', 'haste', 'vigilance']
@@ -6,94 +8,145 @@ export const KW_IT: Record<KW, string> = {
   flying: 'Volare', reach: 'Raggiungere', first: 'Attacco improvviso', double: 'Doppio attacco',
   deathtouch: 'Tocco letale', trample: 'Travolgere', lifelink: 'Legame vitale', haste: 'Rapidità', vigilance: 'Cautela',
 }
-export type CardType = 'creature' | 'land' | 'instant' | 'sorcery'
-export const TYPE_IT: Record<CardType, string> = { creature: 'Creatura', land: 'Terra', instant: 'Istantaneo', sorcery: 'Stregoneria' }
+export type CardType = 'creature' | 'land' | 'instant' | 'sorcery' | 'other'
+export const TYPE_IT: Record<CardType, string> = { creature: 'Creatura', land: 'Terra', instant: 'Istantaneo', sorcery: 'Stregoneria', other: 'Permanente' }
 export type EffectKind = 'damage' | 'destroy' | 'pump' | 'gain' | 'draw'
-export type TargetKind = 'any' | 'creature' | 'attacker' | 'own' | 'none'
-export type Cost = { g: number } & Partial<Record<Color, number>>
+export type TargetKind = 'any' | 'creature' | 'attacker' | 'own' | 'opp' | 'none'
+/** g: generic; W..G: colored pips; h: hybrid pips, each the colors that can pay it ("WU") */
+export type Cost = { g: number; h?: string[] } & Partial<Record<Color, number>>
 export interface Effect { kind: EffectKind; amount: number; target: TargetKind }
+/** sim: 0 fully simulated, 1 partly (some text ignored), 2 not simulated */
 export interface CardDef {
-  id: string; name: string; type: CardType; cost: Cost
-  power?: number; toughness?: number; kw?: KW[]; produces?: Color; effect?: Effect
+  id: string; name: string; type: CardType; cost: Cost; costText: string
+  power?: number; toughness?: number; kw?: KW[]; produces?: Mana[]; effect?: Effect
+  ci: Color[]; legal: boolean; canCmd: boolean; sim: 0 | 1 | 2; typeLine: string; oracle: string
 }
 export interface Entry { card: CardDef; n: number }
+export type Format = 'standard' | 'commander'
 
 export const parseCost = (s: string): Cost => {
   const c: Cost = { g: 0 }
-  const m = s.toUpperCase().match(/^\d+/)
-  if (m) c.g = +m[0]
-  for (const ch of s.toUpperCase()) if ((COLORS as string[]).includes(ch)) c[ch as Color] = (c[ch as Color] || 0) + 1
+  for (const m of s.matchAll(/\{([^}]+)\}/g)) {
+    const t = m[1].toUpperCase()
+    if (/^\d+$/.test(t)) c.g += +t
+    else if ((COLORS as string[]).includes(t)) c[t as Color] = (c[t as Color] || 0) + 1
+    else if (/^[WUBRG]\/P$/.test(t)) c[t[0] as Color] = (c[t[0] as Color] || 0) + 1
+    else if (/^2\/[WUBRG]$/.test(t)) c[t[2] as Color] = (c[t[2] as Color] || 0) + 1
+    else if (/^[WUBRG]\/[WUBRG]$/.test(t)) (c.h ||= []).push(t[0] + t[2])
+    else if (t === 'C' || t === 'S') c.g += 1
+  }
   return c
 }
-export const costStr = (c: Cost) => (c.g ? String(c.g) : '') + COLORS.map(k => k.repeat(c[k] || 0)).join('')
-export const cmc = (c: CardDef) => c.cost.g + COLORS.reduce((s, k) => s + (c.cost[k] || 0), 0)
-export const colorsOf = (c: CardDef): Color[] => c.type === 'land' ? (c.produces ? [c.produces] : []) : COLORS.filter(k => c.cost[k])
+export const costStr = (c: Cost) => (c.g ? String(c.g) : '') + (c.h || []).map(h => `{${h[0]}/${h[1]}}`).join('') + COLORS.map(k => k.repeat(c[k] || 0)).join('')
+export const cmc = (c: CardDef) => c.cost.g + (c.cost.h?.length || 0) + COLORS.reduce((s, k) => s + (c.cost[k] || 0), 0)
+export const colorsOf = (c: CardDef): Color[] => c.type === 'land' ? (c.produces || []).filter((x): x is Color => x !== 'C') : c.ci
 
 export const effectText = (c: CardDef) => {
   const e = c.effect
   if (!e) return ''
-  const tgt = { any: 'qualsiasi bersaglio', creature: 'creatura bersaglio', attacker: 'creatura attaccante bersaglio', own: 'tua creatura bersaglio', none: '' }[e.target]
+  const tgt = { any: 'qualsiasi bersaglio', creature: 'creatura bersaglio', attacker: 'creatura attaccante bersaglio', own: 'creatura bersaglio', opp: 'l’avversario', none: '' }[e.target]
   switch (e.kind) {
     case 'damage': return `${e.amount} danni a ${tgt}`
-    case 'destroy': return `Distruggi ${tgt}`
+    case 'destroy': return `Distruggi/esilia ${tgt}`
     case 'pump': return `+${e.amount}/+${e.amount} a ${tgt} fino a fine turno`
     case 'gain': return `Guadagni ${e.amount} punti vita`
     case 'draw': return `Peschi ${e.amount} carte`
   }
 }
+export const SIM_IT = ['Simulata', 'Simulata in parte', 'Non simulata'] as const
 
-const land = (id: string, name: string, produces: Color): CardDef => ({ id, name, type: 'land', cost: { g: 0 }, produces })
-const cr = (id: string, name: string, cost: string, p: number, t: number, kw: KW[] = []): CardDef =>
-  ({ id, name, type: 'creature', cost: parseCost(cost), power: p, toughness: t, kw })
-const sp = (id: string, name: string, type: 'instant' | 'sorcery', cost: string, kind: EffectKind, amount: number, target: TargetKind): CardDef =>
-  ({ id, name, type, cost: parseCost(cost), effect: { kind, amount, target } })
+/* ---------- database ---------- */
+type Row = [string, string, string, number | null, number | null, number, [EffectKind, number, TargetKind] | null, string, number, string, 0 | 1 | 2, string, string]
+declare global { interface Window { MTG_DB?: { meta: { fetched: string; count: number }; cards: Row[] } } }
+const T: Record<string, CardType> = { c: 'creature', l: 'land', i: 'instant', s: 'sorcery', o: 'other' }
+export let CARDS: CardDef[] = []
+export let DB_META = { fetched: '', count: 0 }
+const byKey = new Map<string, CardDef>()
+const norm = (s: string) => s.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[’`]/g, "'").trim()
+export const findCard = (name: string) => byKey.get(norm(name)) || byKey.get(norm(name.split(' // ')[0])) || byKey.get(norm(name.split('/')[0]))
+export const cardById = findCard
 
-export const CARDS: CardDef[] = [
-  land('plains', 'Pianura', 'W'), land('island', 'Isola', 'U'), land('swamp', 'Palude', 'B'),
-  land('mountain', 'Montagna', 'R'), land('forest', 'Foresta', 'G'),
-  cr('goblin', 'Goblin Guida', 'R', 2, 2, ['haste']),
-  cr('lancer', 'Lanciere di Keldon', '1R', 2, 1, ['first']),
-  cr('hound', 'Mastino Infernale', '2R', 3, 2, ['haste']),
-  cr('duelist', 'Duellante delle Ceneri', '1RR', 2, 2, ['double']),
-  cr('shivan', 'Drago di Shivan', '4RR', 5, 5, ['flying']),
-  sp('bolt', 'Fulmine', 'instant', 'R', 'damage', 3, 'any'),
-  sp('shock', 'Scossa', 'instant', 'R', 'damage', 2, 'any'),
-  cr('crow', 'Corvo delle Nubi', '1U', 1, 2, ['flying']),
-  cr('griffin', 'Grifone Guardiano', '2W', 2, 3, ['flying', 'vigilance']),
-  cr('knight', 'Cavaliere Bianco', 'WW', 2, 2, ['first', 'lifelink']),
-  cr('sphinx', 'Sfinge Celeste', '3UU', 4, 4, ['flying']),
-  cr('angel', 'Angelo di Serra', '3WW', 4, 4, ['flying', 'vigilance']),
-  sp('exile', 'Esilio', 'instant', 'W', 'destroy', 0, 'attacker'),
-  sp('divination', 'Divinazione', 'sorcery', '2U', 'draw', 2, 'none'),
-  sp('heal', 'Guarigione Sacra', 'instant', '1W', 'gain', 4, 'none'),
-  cr('viper', 'Vipera Mortale', 'B', 1, 1, ['deathtouch']),
-  cr('spider', 'Ragno Gigante', '3G', 2, 4, ['reach']),
-  cr('rhino', 'Rinoceronte da Guerra', '2GG', 4, 4, ['trample']),
-  cr('vampire', 'Vampiro Sanguinario', '1BB', 2, 2, ['flying', 'lifelink']),
-  cr('leviathan', 'Leviatano Putrido', '3BG', 5, 5, ['trample', 'deathtouch']),
-  sp('murder', 'Assassinio', 'instant', '1BB', 'destroy', 0, 'creature'),
-  sp('growth', 'Crescita Gigante', 'instant', 'G', 'pump', 3, 'own'),
-  cr('torvan', 'Torvan, Tiranno di Cenere', '3RR', 5, 4, ['haste', 'trample']),
-  cr('elaris', 'Elaris, Custode dei Cieli', '2WU', 3, 4, ['flying', 'vigilance', 'lifelink']),
-  cr('morgath', 'Morgath, Re del Marciume', '2BG', 4, 4, ['deathtouch', 'trample']),
-]
-const C = (id: string) => CARDS.find(c => c.id === id)!
-const deck = (list: [string, number][]): Entry[] => list.map(([id, n]) => ({ card: C(id), n }))
+function fromRow(r: Row): CardDef {
+  const [name, cost, t, p, tt, mask, eff, ci, flags, prod, sim, typeLine, oracle] = r
+  return {
+    id: name, name, type: T[t], cost: parseCost(cost), costText: cost, typeLine, oracle,
+    ...(t === 'c' ? { power: p ?? 0, toughness: tt ?? 1, kw: KWS.filter((_, i) => mask & (1 << i)) } : {}),
+    ...(prod ? { produces: [...prod] as Mana[] } : {}),
+    ...(eff ? { effect: { kind: eff[0], amount: eff[1], target: eff[2] } } : {}),
+    ci: [...ci] as Color[], legal: !!(flags & 1), canCmd: !!(flags & 2), sim,
+  }
+}
+export function loadDB(): Promise<void> {
+  return new Promise(res => {
+    const go = () => {
+      const db = window.MTG_DB!
+      CARDS = db.cards.map(fromRow)
+      DB_META = db.meta
+      for (const c of CARDS) { byKey.set(norm(c.name), c); if (c.name.includes(' // ')) { const f = norm(c.name.split(' // ')[0]); if (!byKey.has(f)) byKey.set(f, c) } }
+      ARCHETYPES.splice(0, ARCHETYPES.length, ...buildArchetypes())
+      res()
+    }
+    if (window.MTG_DB) go(); else window.addEventListener('mtgdb', go, { once: true })
+  })
+}
+export function searchCards(q: string, o: { commander?: boolean; limit?: number } = {}) {
+  const k = norm(q); if (!k) return []
+  const out: CardDef[] = []
+  for (const c of CARDS) {
+    if (o.commander && !c.canCmd) continue
+    const n = norm(c.name)
+    if (n.includes(k)) { out.push(c); if (out.length >= 400) break }
+  }
+  return out.sort((a, b) => +!norm(a.name).startsWith(k) - +!norm(b.name).startsWith(k) || a.sim - b.sim || a.name.length - b.name.length).slice(0, o.limit ?? 30)
+}
 
+/* ---------- archetypes (60 cards, real lists) ---------- */
 export interface Archetype { id: string; name: string; colors: Color[]; blurb: string; deck: Entry[]; commander: string }
-export const ARCHETYPES: Archetype[] = [
-  { id: 'red', name: 'Mono-Red Aggro', colors: ['R'], blurb: 'Creature con Rapidità e Fulmini in faccia',
-    commander: 'torvan',
-    deck: deck([['mountain', 9], ['goblin', 3], ['lancer', 3], ['hound', 2], ['duelist', 2], ['shivan', 1], ['bolt', 3], ['shock', 1]]) },
-  { id: 'azorius', name: 'Azorius Control', colors: ['W', 'U'], blurb: 'Volanti, Esilio sugli attaccanti, carte extra',
-    commander: 'elaris',
-    deck: deck([['plains', 5], ['island', 5], ['crow', 3], ['griffin', 2], ['knight', 1], ['sphinx', 1], ['angel', 2], ['exile', 3], ['divination', 1], ['heal', 1]]) },
-  { id: 'golgari', name: 'Golgari Midrange', colors: ['B', 'G'], blurb: 'Tocco letale, Travolgere e rimozioni',
-    commander: 'morgath',
-    deck: deck([['forest', 5], ['swamp', 5], ['viper', 3], ['spider', 2], ['rhino', 2], ['vampire', 2], ['leviathan', 1], ['murder', 2], ['growth', 2]]) },
+export const ARCHETYPES: Archetype[] = []
+const LISTS: { id: string; name: string; colors: Color[]; blurb: string; commander: string; list: [string, number][] }[] = [
+  { id: 'red', name: 'Mono-Red Aggro', colors: ['R'], blurb: 'Rapidità e burn in faccia', commander: 'Rorix Bladewing',
+    list: [['Mountain', 20], ['Goblin Guide', 4], ['Monastery Swiftspear', 4], ['Raging Goblin', 4], ['Valley Dasher', 4], ['Ash Zealot', 4], ['Lightning Bolt', 4], ['Shock', 4], ['Lava Spike', 4], ['Searing Spear', 4], ['Lightning Strike', 4]] },
+  { id: 'azorius', name: 'Azorius Fliers', colors: ['W', 'U'], blurb: 'Volanti, rimozioni e carte extra', commander: 'Brago, King Eternal',
+    list: [['Plains', 11], ['Island', 11], ['Glacial Fortress', 2], ["Healer's Hawk", 4], ['Suntail Hawk', 4], ['Wind Drake', 4], ['Aven Sentry', 4], ['Skyspear Cavalry', 4], ['Serra Angel', 4], ['Air Elemental', 4], ['Swords to Plowshares', 4], ['Divination', 4]] },
+  { id: 'golgari', name: 'Golgari Midrange', colors: ['B', 'G'], blurb: 'Tocco letale, creature grosse e rimozioni', commander: 'Glissa, the Traitor',
+    list: [['Forest', 11], ['Swamp', 11], ['Llanowar Elves', 4], ['Typhoid Rats', 4], ['Sedge Scorpion', 4], ['Kalonian Tusker', 4], ['Vampire Nighthawk', 4], ['Giant Spider', 2], ['Leatherback Baloth', 4], ['Craw Wurm', 2], ['Murder', 4], ['Doom Blade', 2], ['Giant Growth', 4]] },
 ]
+function buildArchetypes(): Archetype[] {
+  return LISTS.map(a => ({ ...a, deck: a.list.filter(([, n]) => n > 0).map(([nm, n]) => ({ card: findCard(nm)!, n })).filter(e => e.card) }))
+}
 
-export type Format = 'standard' | 'commander'
-export const cardById = (id: string) => CARDS.find(c => c.id === id)
-/** Commander version of an archetype: same list doubled (48 cards), the commander in the command zone. */
-export const deckFor = (a: Archetype, f: Format): Entry[] => a.deck.map(e => ({ card: e.card, n: f === 'commander' ? e.n * 2 : e.n }))
+const BASIC: Record<Color, string> = { W: 'Plains', U: 'Island', B: 'Swamp', R: 'Mountain', G: 'Forest' }
+/** Commander deck: 99 singleton cards in the commander's color identity, chosen among the best simulated cards. */
+export function commanderDeck(cmdr: CardDef): Entry[] {
+  const ci = new Set(cmdr.ci)
+  const ok = (c: CardDef) => c.legal && c.name !== cmdr.name && c.ci.every(x => ci.has(x)) && c.sim === 0
+  const pool = CARDS.filter(ok)
+  const kwN = (c: CardDef) => (c.kw?.length || 0)
+  const score = (c: CardDef) => ((c.power ?? 0) + (c.toughness ?? 0) + kwN(c) * 1.6 + (c.produces ? 2 : 0)) / Math.max(1, cmc(c))
+  const pick: CardDef[] = []
+  const take = (list: CardDef[], n: number) => { for (const c of list) { if (n <= 0) break; if (!pick.includes(c)) { pick.push(c); n-- } } }
+  const cr = pool.filter(c => c.type === 'creature')
+  const curve: [number, number][] = [[1, 6], [2, 9], [3, 9], [4, 7], [5, 5], [6, 4]]
+  for (const [m, n] of curve) take(cr.filter(c => (m === 6 ? cmc(c) >= 6 && cmc(c) <= 8 : cmc(c) === m)).sort((a, b) => score(b) - score(a)), n)
+  const sp = pool.filter(c => c.effect)
+  const byCost = (a: CardDef, b: CardDef) => cmc(a) - cmc(b) || b.effect!.amount - a.effect!.amount
+  take(sp.filter(c => c.effect!.kind === 'destroy').sort(byCost), 6)
+  take(sp.filter(c => c.effect!.kind === 'damage' && c.effect!.target !== 'opp').sort((a, b) => b.effect!.amount / Math.max(1, cmc(b)) - a.effect!.amount / Math.max(1, cmc(a))), 5)
+  take(sp.filter(c => c.effect!.kind === 'draw').sort((a, b) => b.effect!.amount - a.effect!.amount || cmc(a) - cmc(b)), 4)
+  take(sp.filter(c => c.effect!.kind === 'pump').sort((a, b) => b.effect!.amount / Math.max(1, cmc(b)) - a.effect!.amount / Math.max(1, cmc(a))), 3)
+  take(pool.filter(c => c.type === 'other' && c.produces).sort((a, b) => cmc(a) - cmc(b)), 5)
+  take(pool.filter(c => c.type === 'land' && c.produces && c.produces.length > 1 && !c.typeLine.startsWith('Basic')), Math.min(8, ci.size > 1 ? 8 : 0))
+  take(cr.sort((a, b) => score(b) - score(a)), 62 + pick.filter(c => c.type === 'land').length - pick.length)
+  const out: Entry[] = pick.map(card => ({ card, n: 1 }))
+  const lands = 99 - out.length
+  const cols = cmdr.ci.length ? cmdr.ci : []
+  if (!cols.length) out.push({ card: findCard('Wastes')!, n: lands })
+  else {
+    const pips = (k: Color) => pick.reduce((s, c) => s + (c.cost[k] || 0), 0) + 1
+    const tot = cols.reduce((s, k) => s + pips(k), 0)
+    let left = lands
+    cols.forEach((k, i) => { const n = i === cols.length - 1 ? left : Math.round(lands * pips(k) / tot); left -= n; if (n > 0) out.push({ card: findCard(BASIC[k])!, n }) })
+  }
+  return out
+}
+export const deckFor = (a: Archetype, f: Format): Entry[] => f === 'commander' ? commanderDeck(findCard(a.commander)!) : a.deck.map(e => ({ ...e }))
