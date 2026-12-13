@@ -2,7 +2,7 @@
 import { findCard, type CardDef, type Color, COLORS } from './cards'
 import type { Fmt } from './table'
 
-export interface Deck { id: string; name: string; fmt: Fmt; cmds: string[]; cards: { name: string; n: number }[]; updated: number; starter?: boolean }
+export interface Deck { id: string; name: string; fmt: Fmt; cmds: string[]; cards: { name: string; n: number }[]; updated: number; starter?: boolean; v?: number; w?: number; l?: number }
 type Snap = { exists?: boolean; data: () => unknown }
 type DB = { collection: (p: string) => { get: () => Promise<{ docs: Snap[] }> }; doc: (p: string) => { set: (d: unknown) => Promise<void>; delete: () => Promise<void> } }
 const LS = 'wizbattler-decks-v1'

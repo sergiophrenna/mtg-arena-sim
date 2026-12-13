@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowLeft, Bot, Check, ChevronDown, Copy, Crown, Heart, MoreVertical, Pencil, Play, Plus, Search, Trash2, Upload, Users, Wand2, X, Minus, Layers } from 'lucide-react'
+import { ArrowDownUp, CheckCheck, Lock, ArrowLeft, Bot, Check, ChevronDown, Copy, Crown, Heart, MoreVertical, Pencil, Play, Plus, Search, Trash2, Upload, Users, Wand2, X, Minus, Layers } from 'lucide-react'
 import { CARDS, type CardDef, type Color, COLORS, cmc, findCard } from './cards'
 import { FMT, type Fmt, type BotProfile, BOT_IT, cmdLegalIssues, genDeck } from './table'
 import { type Deck, deckCount, deckIdentity, deckToText, newId } from './decks'
@@ -143,62 +143,120 @@ export function PlayPage({ decks, starters, images, onStart, onNav, roomInfo }: 
 }
 
 /* ---------- decks page ---------- */
+const chamfer = (n = 10) => ({ clipPath: `polygon(0 0, calc(100% - ${n}px) 0, 100% ${n}px, 100% 100%, ${n}px 100%, 0 calc(100% - ${n}px))` })
+const LETTER_BG: Record<Color, [string, string]> = { W: ['#EFEDC2', '#2b2716'], U: ['#3E86E0', '#fff'], B: ['#4a4340', '#f1ece6'], R: ['#E0533F', '#fff'], G: ['#4FCB72', '#0d2414'] }
+function ColorLetters({ ci }: { ci: Color[] }) {
+  const list = ci.length ? ci : (['C'] as unknown as Color[])
+  return <span className="flex gap-1">{list.map(c => { const [bg, fg] = LETTER_BG[c] || ['#8a8178', '#fff']; return <span key={c} className="grid h-6 w-6 place-items-center text-[12px] font-bold" style={{ background: bg, color: fg, ...chamfer(5) }}>{c}</span> })}</span>
+}
+type SortK = 'updated' | 'games' | 'rate'
+const rate = (d: Deck) => { const g = (d.w || 0) + (d.l || 0); return g ? (d.w || 0) / g : -1 }
+
+function DeckCard({ d, mine, images, onEdit, onPlay, onCopy, onDelete }: { d: Deck; mine: boolean; images: boolean; onEdit: () => void; onPlay: () => void; onCopy: () => void; onDelete: () => void }) {
+  const [menu, setMenu] = useState(false), [ask, setAsk] = useState(false), [note, setNote] = useState('')
+  const ref = useRef<HTMLDivElement>(null)
+  useEffect(() => { if (!menu) return; const f = (e: MouseEvent) => { if (!ref.current?.contains(e.target as Node)) { setMenu(false); setAsk(false) } }; window.addEventListener('mousedown', f); return () => window.removeEventListener('mousedown', f) }, [menu])
+  const g = (d.w || 0) + (d.l || 0)
+  return (
+    <div className="relative bg-[#C89B3C]/25 p-px" style={chamfer(14)}>
+      <div className="flex h-full flex-col bg-[#15171b]" style={chamfer(14)}>
+        <div className="relative">
+          <Banner d={d} images={images} h="h-36" />
+          <span className="absolute left-2.5 top-2.5 inline-flex items-center gap-1.5 bg-black/60 px-2 py-1 text-[12px] font-semibold text-stone-200 backdrop-blur-sm">
+            {mine ? <><Lock className="h-3 w-3" />Privato</> : <><Layers className="h-3 w-3" />Precostruito</>}
+          </span>
+        </div>
+        <div className="flex flex-1 flex-col gap-2.5 px-4 pb-4 pt-3">
+          <div className="flex items-start gap-2">
+            <h3 className="font-display min-w-0 flex-1 truncate text-[21px] font-bold leading-tight text-stone-50">{d.name}</h3>
+            {mine && g > 0 && <CheckCheck className="mt-1 h-4 w-4 shrink-0 text-emerald-400" />}
+          </div>
+          <div className="flex items-center gap-2.5 text-[14px] text-stone-400">
+            <span className="tabular-nums">{deckCount(d)} carte</span>
+            <span className="border border-white/15 px-1.5 text-[12px] text-stone-300">{d.fmt === 'pdh' ? 'PDH' : 'EDH'}</span>
+            {mine && <span className="border border-white/15 px-1.5 text-[12px] tabular-nums text-stone-400">v{d.v || 1}</span>}
+            {mine && <span className={`tabular-nums ${g && (d.w || 0) < (d.l || 0) ? 'text-red-400' : 'text-stone-300'}`} title="Vittorie–sconfitte giocando tu con questo mazzo">{d.w || 0}–{d.l || 0}</span>}
+            <span className="ml-auto"><ColorLetters ci={deckIdentity(d)} /></span>
+          </div>
+          <div className="mt-auto flex items-center gap-2 pt-1" ref={ref}>
+            {mine
+              ? <button type="button" onClick={onEdit} className="inline-flex h-10 flex-1 items-center justify-center gap-2 border border-white/15 bg-white/[0.03] text-[15px] font-semibold text-stone-100 hover:bg-white/[0.07]" style={chamfer(8)}><Pencil className="h-4 w-4" />Modifica</button>
+              : <button type="button" onClick={onCopy} title="Crea una tua copia del mazzo da modificare" className="inline-flex h-10 flex-1 items-center justify-center gap-2 border border-white/15 bg-white/[0.03] text-[15px] font-semibold text-stone-100 hover:bg-white/[0.07]" style={chamfer(8)}><Copy className="h-4 w-4" />Copia e modifica</button>}
+            <button type="button" onClick={onPlay} className="inline-flex h-10 items-center gap-2 border border-[#C89B3C]/60 bg-[#C89B3C]/10 px-4 text-[15px] font-semibold text-[#E6C677] hover:bg-[#C89B3C]/20" style={chamfer(8)}><Play className="h-4 w-4" />Gioca</button>
+            <div className="relative">
+              <button type="button" aria-label="Altre azioni" onClick={() => setMenu(m => !m)} className="grid h-10 w-8 place-items-center text-stone-400 hover:text-stone-100"><MoreVertical className="h-4 w-4" /></button>
+              {menu && <div className="absolute bottom-11 right-0 z-30 w-48 border border-white/10 bg-[#1c1f25] py-1 text-[14px] shadow-xl">
+                {[['Copia lista', Copy, async () => { try { await navigator.clipboard.writeText(deckToText(d)); setNote('Lista copiata') } catch { setNote('Copia non consentita') } }],
+                  ...(mine ? [['Duplica', Layers, () => { setMenu(false); onCopy() }]] : [])].map(([l, I, f]) => {
+                  const Ic = I as typeof Copy
+                  return <button key={l as string} type="button" onClick={f as () => void} className="flex w-full items-center gap-2 px-3 py-2 text-left text-stone-200 hover:bg-white/5"><Ic className="h-4 w-4 text-stone-400" />{l as string}</button>
+                })}
+                {mine && (ask
+                  ? <button type="button" onClick={() => { setMenu(false); onDelete() }} className="flex w-full items-center gap-2 px-3 py-2 text-left text-red-300 hover:bg-red-500/10"><Trash2 className="h-4 w-4" />Conferma eliminazione</button>
+                  : <button type="button" onClick={() => setAsk(true)} className="flex w-full items-center gap-2 px-3 py-2 text-left text-stone-200 hover:bg-white/5"><Trash2 className="h-4 w-4 text-stone-400" />Elimina</button>)}
+                {note && <div className="px-3 py-1.5 text-[12px] text-stone-400">{note}</div>}
+              </div>}
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 export function DecksPage({ decks, starters, images, where, onEdit, onNew, onPlay, onDelete, onCopy }: {
   decks: Deck[]; starters: Deck[]; images: boolean; where: string; onEdit: (d: Deck) => void; onNew: () => void; onPlay: (d: Deck) => void; onDelete: (d: Deck) => void; onCopy: (d: Deck) => void
 }) {
   const [tab, setTab] = useState<'mine' | 'starter'>(decks.length ? 'mine' : 'starter')
   const [q, setQ] = useState('')
   const [colors, setColors] = useState<Color[]>([])
-  const [confirm, setConfirm] = useState<string | null>(null)
+  const [sort, setSort] = useState<SortK>('updated')
+  const picked = useRef(false)
+  useEffect(() => { if (!picked.current && decks.length) { setTab('mine'); picked.current = true } }, [decks.length])
+  const [desc, setDesc] = useState(true)
   const src = tab === 'mine' ? decks : starters
   const list = src.filter(d => {
     const k = q.toLowerCase()
     if (k && !(d.name.toLowerCase().includes(k) || d.cmds.some(n => n.toLowerCase().includes(k)) || d.cards.some(e => e.name.toLowerCase().includes(k)))) return false
     const ci = deckIdentity(d)
     return colors.every(c => ci.includes(c))
+  }).sort((a, b) => {
+    const v = sort === 'updated' ? a.updated - b.updated : sort === 'games' ? ((a.w || 0) + (a.l || 0)) - ((b.w || 0) + (b.l || 0)) : rate(a) - rate(b)
+    return desc ? -v : v
   })
-  const counts = COLORS.map(c => src.filter(d => deckIdentity(d).includes(c)).length)
   return (
-    <div className="mx-auto flex max-w-6xl flex-col gap-4 px-4 py-6">
-      <div className="flex items-end gap-3">
-        <h1 className="font-display text-[34px] font-bold leading-none text-stone-50">Mazzi</h1>
-        <button type="button" className={btnGold + ' ml-auto h-10'} onClick={onNew}><Plus className="h-4 w-4" />Nuovo mazzo</button>
+    <div className="mx-auto flex max-w-6xl flex-col gap-5 px-4 py-8">
+      <div className="flex items-end gap-3 border-b border-white/10 pb-4">
+        <div>
+          <h1 className="font-display text-[44px] font-bold uppercase leading-none tracking-tight text-stone-50">Mazzi</h1>
+          <div className="mt-3 flex h-1 w-24"><span className="flex-1 bg-[#E0533F]" /><span className="flex-1 bg-[#C89B3C]" /><span className="flex-1 bg-[#4FCB72]" /></div>
+        </div>
+        <button type="button" onClick={onNew} className="ml-auto inline-flex h-11 items-center gap-2 bg-[#C89B3C] px-5 text-[16px] font-semibold text-[#1a1408] hover:bg-[#d8ab4c]" style={chamfer(10)}><Plus className="h-4 w-4" />Nuovo mazzo</button>
       </div>
-      <div className="flex gap-1 border-b border-[#C89B3C]/20">
-        {([['mine', `I miei mazzi (${decks.length})`], ['starter', `Precostruiti (${starters.length})`]] as const).map(([k, l]) =>
-          <button key={k} type="button" onClick={() => setTab(k)} className={`-mb-px border-b-2 px-3 py-2 text-[14px] font-medium ${tab === k ? 'border-[#C89B3C] text-stone-50' : 'border-transparent text-stone-400 hover:text-stone-200'}`}>{l}</button>)}
+      <div className="flex gap-2 border-b border-white/10">
+        {([['mine', 'I miei mazzi'], ['starter', 'Precostruiti']] as const).map(([k, l]) =>
+          <button key={k} type="button" onClick={() => { picked.current = true; setTab(k) }} className={`-mb-px border-b-2 px-4 py-2.5 text-[16px] font-semibold ${tab === k ? 'border-[#C89B3C] bg-[#C89B3C]/10 text-[#E6C677]' : 'border-transparent text-stone-400 hover:text-stone-200'}`}>{l}</button>)}
       </div>
-      <div className="relative"><Search className="pointer-events-none absolute left-3 top-3 h-4 w-4 text-stone-500" />
-        <input value={q} onChange={e => setQ(e.target.value)} placeholder="Cerca per nome del mazzo, comandante o carta" className="h-10 w-full rounded-lg border border-white/10 bg-[#181B20] pl-9 pr-3 text-[15px] text-stone-100 outline-none focus:border-[#C89B3C]" /></div>
-      <div className="flex flex-wrap items-center gap-1.5 text-[12.5px] text-stone-400">Colori
-        {COLORS.map((c, k) => <button key={c} type="button" onClick={() => setColors(cs => cs.includes(c) ? cs.filter(x => x !== c) : [...cs, c])}
-          className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 ${colors.includes(c) ? 'border-[#C89B3C] bg-[#C89B3C]/15 text-stone-100' : 'border-white/10'}`}><Pip c={c} size={12} /><span className="tabular-nums">{counts[k]}</span></button>)}
-      </div>
-      {tab === 'mine' && <p className="text-[12px] text-stone-500">{where === 'cloud' ? 'I mazzi sono salvati nel tuo spazio privato di questa pagina: li ritrovi da ogni dispositivo.' : 'I mazzi sono salvati in questo browser.'}</p>}
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-        {list.map(d => (
-          <div key={d.id} className={`${panel} overflow-hidden`}>
-            <Banner d={d} images={images} />
-            <div className="flex flex-col gap-1.5 p-3">
-              <div className="flex items-center gap-2"><span className="font-card min-w-0 flex-1 truncate text-[16px] font-bold text-stone-50">{d.name}</span><Heart className="h-4 w-4 text-stone-600" /></div>
-              <div className="flex items-center gap-2 text-[12.5px] text-stone-400">
-                <span className="rounded-sm border border-[#C89B3C]/40 px-1.5 text-[11px]" style={{ color: GOLD }}>{FMT[d.fmt].name}</span>
-                <span className="truncate">{d.cmds.join(' + ') || 'senza comandante'}</span>
-              </div>
-              <div className="flex items-center gap-2 text-[13px] text-stone-300"><span className="tabular-nums">{deckCount(d)} carte</span><span className="ml-auto"><Identity ci={deckIdentity(d)} size={13} /></span></div>
-              <div className="mt-1 flex flex-wrap gap-1.5">
-                <button type="button" className={btnGold + ' h-8'} onClick={() => onPlay(d)}><Play className="h-3.5 w-3.5" />Gioca</button>
-                {tab === 'mine' ? <button type="button" className={btnLine + ' h-8'} onClick={() => onEdit(d)}><Pencil className="h-3.5 w-3.5" />Modifica</button>
-                  : <button type="button" className={btnLine + ' h-8'} onClick={() => onCopy(d)}><Copy className="h-3.5 w-3.5" />Copia nei miei</button>}
-                {tab === 'mine' && (confirm === d.id
-                  ? <><button type="button" className={btn + ' h-8 bg-red-700 text-white'} onClick={() => { onDelete(d); setConfirm(null) }}>Elimina</button><button type="button" className={btnGhost + ' h-8'} onClick={() => setConfirm(null)}>No</button></>
-                  : <button type="button" className={btnGhost + ' ml-auto h-8'} onClick={() => setConfirm(d.id)} aria-label="Elimina"><Trash2 className="h-3.5 w-3.5" /></button>)}
-              </div>
-            </div>
+      <div className="flex flex-wrap items-center gap-3">
+        <span className="text-[16px] tabular-nums text-stone-400">{list.length} mazzi</span>
+        <div className="relative w-full max-w-xs"><Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-stone-500" />
+          <input value={q} onChange={e => setQ(e.target.value)} placeholder="Nome, comandante o carta" className="h-9 w-full border border-white/10 bg-[#181B20] pl-9 pr-3 text-[14px] text-stone-100 outline-none focus:border-[#C89B3C]" /></div>
+        <div className="flex gap-1">{COLORS.map(c => <button key={c} type="button" aria-label={`Filtra ${c}`} onClick={() => setColors(cs => cs.includes(c) ? cs.filter(x => x !== c) : [...cs, c])}
+          className={`grid h-9 w-9 place-items-center border ${colors.includes(c) ? 'border-[#C89B3C] bg-[#C89B3C]/15' : 'border-white/10 opacity-70 hover:opacity-100'}`}><Pip c={c} size={14} /></button>)}</div>
+        {tab === 'mine' && <div className="ml-auto flex items-center gap-1">
+          <div className="flex border border-white/10 bg-black/20 p-0.5">
+            {([['updated', 'Ultima modifica'], ['games', 'Partite giocate'], ['rate', '% vittorie']] as const).map(([k, l]) =>
+              <button key={k} type="button" onClick={() => setSort(k)} className={`px-3 py-1.5 text-[14px] ${sort === k ? 'bg-[#C89B3C]/15 text-[#E6C677]' : 'text-stone-300 hover:text-stone-100'}`}>{l}</button>)}
           </div>
-        ))}
+          <button type="button" aria-label="Inverti ordine" onClick={() => setDesc(x => !x)} className="grid h-9 w-9 place-items-center text-stone-400 hover:text-stone-100"><ArrowDownUp className={`h-4 w-4 ${desc ? '' : 'rotate-180'}`} /></button>
+        </div>}
       </div>
-      {!list.length && <div className={`${panel} grid place-items-center gap-2 p-8 text-center text-[14px] text-stone-400`}>{tab === 'mine' ? <>Nessun mazzo salvato.<button type="button" className={btnGold} onClick={onNew}><Plus className="h-4 w-4" />Costruisci il primo</button></> : 'Nessun mazzo corrisponde alla ricerca.'}</div>}
+      <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
+        {list.map(d => <DeckCard key={d.id} d={d} mine={tab === 'mine'} images={images} onEdit={() => onEdit(d)} onPlay={() => onPlay(d)} onCopy={() => onCopy(d)} onDelete={() => onDelete(d)} />)}
+      </div>
+      {!list.length && <div className={`${panel} grid place-items-center gap-2 p-8 text-center text-[14px] text-stone-400`}>{tab === 'mine' && !q && !colors.length ? <>Nessun mazzo salvato.<button type="button" className={btnGold} onClick={onNew}><Plus className="h-4 w-4" />Costruisci il primo</button></> : 'Nessun mazzo corrisponde alla ricerca.'}</div>}
+      {tab === 'mine' && <p className="text-[13px] text-stone-500">{where === 'cloud' ? 'I mazzi restano nel tuo spazio privato di questa pagina, da ogni dispositivo.' : 'I mazzi sono salvati in questo browser.'} Il record vittorie–sconfitte si aggiorna quando giochi tu con il mazzo.</p>}
+      {tab === 'starter' && <p className="text-[13px] text-stone-500">I precostruiti non si modificano: "Copia e modifica" ne crea una tua versione in I miei mazzi.</p>}
     </div>
   )
 }

@@ -394,6 +394,15 @@ function TableApp() {
 
   /* start */
   const lastStart = useRef<{ seats: StartSeat[]; fmt: Fmt } | null>(null)
+  /* win/loss record of the deck the player brought (own decks only) */
+  const myDeck = useRef<{ id: string; seed: number; done: boolean }>({ id: '', seed: 0, done: true })
+  useEffect(() => {
+    const m = myDeck.current; if (!t || m.done || !m.id || !t.started) return
+    const w = winner(t); if (w === null) return
+    m.done = true
+    const d = decks.find(x => x.id === m.id && !x.starter); if (!d) return
+    saveDeck({ ...d, w: (d.w || 0) + (w === 0 ? 1 : 0), l: (d.l || 0) + (w === 0 ? 0 : 1) }).then(reload)
+  }, [t, decks])
   const start = (seats?: StartSeat[], fmt?: Fmt) => {
     const cfg = seats && fmt ? { seats, fmt } : lastStart.current; if (!cfg) return
     lastStart.current = cfg
@@ -401,6 +410,7 @@ function TableApp() {
     const x = newTable(cfg.seats.map(z => ({ name: z.name, kind: z.kind, profile: z.profile, cmds: z.deck.cmds, deck: z.deck.cards, deckName: z.deck.name })), cfg.fmt, seed, ME)
     x.seats.forEach((s, i) => { if (s.kind === 'human' && i === 0) s.owner = ME })
     hist.current = []
+    myDeck.current = { id: cfg.seats[0]?.kind === 'human' ? cfg.seats[0].deck.id : '', seed, done: false }
     publish(x); setView(0); setSel(null); setBottomSel([]); nav('tavolo')
   }
   /* bots (host only) */
@@ -467,7 +477,7 @@ function TableApp() {
         onDelete={async d => { await deleteDeck(d.id); reload() }}
         onCopy={async d => { const c = await saveDeck({ ...d, id: newId(), name: d.name + ' (mio)', starter: false }); await reload(); setEditing(c); nav('builder') }} />}
       {route === 'builder' && <Builder key={editing?.id || 'new'} initial={editing || newDeck()} images={images}
-        onSave={async d => { const s = await saveDeck(d); setEditing(s); await reload() }} onBack={() => nav('mazzi')}
+        onSave={async d => { const s = await saveDeck({ ...d, v: (d.v || 0) + 1 }); setEditing(s); await reload() }} onBack={() => nav('mazzi')}
         onDelete={async d => { await deleteDeck(d.id); await reload(); nav('mazzi') }} />}
       {(route === 'gioca' || (route === 'tavolo' && !t)) && <PlayPage decks={decks} starters={starters} images={images} onNav={r => { if (r === 'builder') setEditing(newDeck()); nav(r) }} onStart={(s, f) => start(s, f)}
         roomInfo={online ? `Stanza attiva: ${peers.map(p => p.name).join(', ')}. Chi apre la pagina vede la partita e può sedersi a un posto libero.` : 'Per giocare in più persone aprite questa pagina da più dispositivi (condivisa come Contributor). Da soli, il tavolo resta su questo schermo.'} />}
