@@ -4,6 +4,8 @@ import {
   Undo2, Settings2, X, Plus, Minus, Shuffle, Layers, Hand, Maximize2, Copy, ScrollText, Sparkles, Droplet, Users, Wand2,
   SkipForward, BookOpen, Archive, Check, Ban, Play, Pause, RotateCcw, Search, ImageIcon,
 } from 'lucide-react'
+import { PlayPage, DecksPage, Builder, buildStarters, type StartSeat } from './pages'
+import { type Deck, listDecks, saveDeck, deleteDeck, newId } from './decks'
 import {
   type CardDef, type Color, COLORS, type KW, KWS, KW_IT, SIM_IT, cmc, findCard, searchCards, loadDB, DB_META, fetchCardOnline, ARCHETYPES,
 } from './cards'
@@ -14,20 +16,20 @@ import {
 } from './table'
 
 /* Visual system: slate black ground, translucent anthracite panels, hairline gold frames, WUBRG badges. */
-const GOLD = '#C89B3C'
-const SEATC = ['#C89B3C', '#6E9BE8', '#D0675F', '#5DB384']
+export const GOLD = '#C89B3C'
+export const SEATC = ['#C89B3C', '#6E9BE8', '#D0675F', '#5DB384']
 const KW_ICON: Record<KW, typeof Feather> = { flying: Feather, reach: ArrowUpToLine, first: Zap, double: Zap, deathtouch: Skull, trample: ChevronsRight, lifelink: HeartPulse, haste: Rabbit, vigilance: Eye }
-const panel = 'rounded-lg border border-[#C89B3C]/25 bg-[#181B20]/80 backdrop-blur'
-const btn = 'inline-flex h-9 items-center gap-1.5 rounded-md px-3 text-[13.5px] font-medium transition-colors disabled:opacity-35 disabled:pointer-events-none'
-const btnGold = btn + ' bg-[#C89B3C] text-[#0D0F12] hover:bg-[#d8ac4d]'
-const btnLine = btn + ' border border-[#C89B3C]/35 text-stone-200 hover:bg-[#C89B3C]/10'
-const btnGhost = btn + ' text-stone-300 hover:bg-white/5'
+export const panel = 'rounded-lg border border-[#C89B3C]/25 bg-[#181B20]/80 backdrop-blur'
+export const btn = 'inline-flex h-9 items-center gap-1.5 rounded-md px-3 text-[13.5px] font-medium transition-colors disabled:opacity-35 disabled:pointer-events-none'
+export const btnGold = btn + ' bg-[#C89B3C] text-[#0D0F12] hover:bg-[#d8ac4d]'
+export const btnLine = btn + ' border border-[#C89B3C]/35 text-stone-200 hover:bg-[#C89B3C]/10'
+export const btnGhost = btn + ' text-stone-300 hover:bg-white/5'
 
-function Pip({ c, n, size = 14 }: { c: Color | 'C'; n?: number; size?: number }) {
+export function Pip({ c, n, size = 14 }: { c: Color | 'C'; n?: number; size?: number }) {
   const cls = n !== undefined ? `ms-${Math.min(n, 20)}` : c === 'C' ? 'ms-c' : `ms-${c.toLowerCase()}`
   return <i className={`ms ms-cost ms-shadow ${cls}`} style={{ fontSize: size }} aria-label={n !== undefined ? String(n) : c} />
 }
-function Cost({ c, size = 14, tax = 0 }: { c: CardDef; size?: number; tax?: number }) {
+export function Cost({ c, size = 14, tax = 0 }: { c: CardDef; size?: number; tax?: number }) {
   if (c.type === 'land') return null
   const g = c.cost.g + tax
   return (
@@ -38,7 +40,7 @@ function Cost({ c, size = 14, tax = 0 }: { c: CardDef; size?: number; tax?: numb
     </span>
   )
 }
-const Identity = ({ ci, size = 13 }: { ci: Color[]; size?: number }) => <span className="inline-flex gap-0.5">{ci.length ? ci.map(k => <Pip key={k} c={k} size={size} />) : <Pip c="C" size={size} />}</span>
+export const Identity = ({ ci, size = 13 }: { ci: Color[]; size?: number }) => <span className="inline-flex gap-0.5">{ci.length ? ci.map(k => <Pip key={k} c={k} size={size} />) : <Pip c="C" size={size} />}</span>
 const frameBg = (c?: CardDef) => {
   const M: Record<string, string> = { W: '#efe6cc', U: '#3a7fd0', B: '#3b3242', R: '#cf4a34', G: '#2f8a52' }
   const cs = c ? (c.type === 'land' ? (c.produces || []).filter(x => x !== 'C') : c.ci) : []
@@ -46,10 +48,10 @@ const frameBg = (c?: CardDef) => {
   if (cs.length > 2) return GOLD
   return cs.length === 1 ? M[cs[0]] : `linear-gradient(90deg, ${M[cs[0]]}, ${M[cs[1]]})`
 }
-const imgUrl = (name: string, v: 'small' | 'normal' = 'normal') => `https://api.scryfall.com/cards/named?format=image&version=${v}&exact=${encodeURIComponent(name)}`
+export const imgUrl = (name: string, v: 'small' | 'normal' | 'art_crop' = 'normal') => `https://api.scryfall.com/cards/named?format=image&version=${v}&exact=${encodeURIComponent(name)}`
 
 /* ---------------- card tile ---------------- */
-function CardTile({ p, name, size, onClick, selected, images, badge, dim }: {
+export function CardTile({ p, name, size, onClick, selected, images, badge, dim }: {
   p?: Perm; name: string; size: 'sm' | 'md' | 'lg'; onClick?: () => void; selected?: boolean; images: boolean; badge?: React.ReactNode; dim?: boolean
 }) {
   const c = p ? def(p) : card(name)
@@ -133,7 +135,7 @@ function CommanderPlate({ t, i, ctl, onAct, compact }: { t: Table; i: number; ct
               <div key={key} title={`Danni da ${src.name} (${t.seats[src.k].name}) · soglia ${thr}`}
                 className={`flex items-center gap-1 rounded-md border px-1.5 py-1 text-[11.5px] ${n >= thr - 5 ? 'border-red-500/60 bg-red-950/40' : 'border-white/10 bg-[#0D0F12]/60'}`}>
                 <span className="h-2 w-2 rounded-full" style={{ background: SEATC[src.k] }} />
-                <span className="max-w-[64px] truncate text-stone-400">{src.name.split(/[ ,]/)[0]}</span>
+                <span className="max-w-[96px] truncate text-stone-400">{src.name.split(',')[0]}</span>
                 {ctl && <button type="button" onClick={() => onAct('Danno comandante −1', false, x => { x.seats[i].cmdDmg[key] = Math.max(0, n - 1) })} className="text-stone-500 hover:text-stone-100"><Minus className="h-3 w-3" /></button>}
                 <span className="min-w-[1.5em] text-center font-semibold tabular-nums text-stone-100">{n}</span>
                 {ctl && <button type="button" onClick={() => onAct('Danno comandante +1', false, x => { x.seats[i].cmdDmg[key] = n + 1; x.seats[i].life--; checkLoss(x) })} className="text-stone-500 hover:text-stone-100"><Plus className="h-3 w-3" /></button>}
@@ -225,7 +227,7 @@ function Board({ t, i, size, images, sel, onPerm }: { t: Table; i: number; size:
 }
 
 /* ---------------- modals ---------------- */
-function Modal({ open, onClose, title, children, wide }: { open: boolean; onClose: () => void; title: React.ReactNode; children: React.ReactNode; wide?: boolean }) {
+export function Modal({ open, onClose, title, children, wide }: { open: boolean; onClose: () => void; title: React.ReactNode; children: React.ReactNode; wide?: boolean }) {
   useEffect(() => { if (!open) return; const k = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose() }; window.addEventListener('keydown', k); return () => window.removeEventListener('keydown', k) }, [open, onClose])
   if (!open) return null
   return (
@@ -267,9 +269,7 @@ function CardSearch({ onPick, commander, placeholder }: { onPick: (c: CardDef) =
 }
 
 /* ---------------- setup ---------------- */
-type Draft = SeatCfg & { list: string; issues: string[]; missing: string[] }
-const DEFAULT_CMDS: Record<Fmt, string[]> = { edh: ['Glissa, the Traitor', 'Rorix Bladewing', 'Brago, King Eternal', 'Zurgo Helmsmasher'], pdh: [] }
-function pdhDefaults(): string[] {
+export function pdhDefaults(): string[] {
   const out: string[] = []
   for (const ci of [['B', 'G'], ['R'], ['W', 'U'], ['U', 'B']]) {
     const c = searchCards('a', { commander: 'pdh', limit: 400 }).concat(searchCards('e', { commander: 'pdh', limit: 400 }))
@@ -279,84 +279,6 @@ function pdhDefaults(): string[] {
   }
   return out
 }
-function parseList(text: string) {
-  const deck: { name: string; n: number }[] = [], cmds: string[] = [], missing: string[] = []; let section = ''
-  for (const raw of text.split('\n')) {
-    const line = raw.trim(); if (!line) continue
-    const head = line.replace(/[:\s]+$/, '').toLowerCase()
-    if (['commander', 'commanders', 'comandante', 'deck', 'mainboard', 'main', 'sideboard', 'maybeboard', 'companion', 'considering', 'tokens'].includes(head)) { section = head; continue }
-    if (['sideboard', 'maybeboard', 'considering', 'tokens'].includes(section)) continue
-    const m = line.match(/^(\d+)\s*x?\s+(.+)$/i); if (!m) continue
-    const nm = m[2].replace(/\s+\([A-Z0-9]{2,6}\)\s*[\w-]*\s*(\*[A-Z]+\*)?\s*$/i, '').replace(/\s+\*[A-Z]+\*$/, '').replace(/\s+#.*$/, '').replace(/\s+\[.*\]$/, '').trim()
-    const c = findCard(nm)
-    if (!c) { missing.push(nm); continue }
-    if (section.startsWith('command') || section === 'comandante') { cmds.push(c.name); continue }
-    const e = deck.find(x => x.name === c.name); if (e) e.n += +m[1]; else deck.push({ name: c.name, n: +m[1] })
-  }
-  return { deck, cmds, missing }
-}
-function mkDraft(i: number, fmt: Fmt, cmdName?: string): Draft {
-  const names = fmt === 'pdh' ? pdhDefaults() : DEFAULT_CMDS.edh
-  const cmd = findCard(cmdName || names[i % Math.max(1, names.length)] || 'Glissa, the Traitor')
-  const deck = cmd ? genDeck(cmd, fmt).map(e => ({ name: e.card.name, n: e.n })) : []
-  return { name: i === 0 ? 'Tu' : `Bot ${i}`, kind: i === 0 ? 'human' : 'bot', profile: 'interactive', cmds: cmd ? [cmd.name] : [], deck, deckName: cmd ? `${cmd.name} (automatico)` : '', list: '', issues: [], missing: [] }
-}
-const validate = (d: Draft, fmt: Fmt) => cmdLegalIssues({ fmt }, d.cmds.map(n => findCard(n)!).filter(Boolean), d.deck.map(e => ({ card: findCard(e.name)!, n: e.n })).filter(e => e.card))
-
-function SeatSetup({ d, i, fmt, onChange }: { d: Draft; i: number; fmt: Fmt; onChange: (d: Draft) => void }) {
-  const [busy, setBusy] = useState(false)
-  const issues = d.kind === 'off' ? [] : validate(d, fmt)
-  const cmdCards = d.cmds.map(n => findCard(n)).filter(Boolean) as CardDef[]
-  const canSecond = cmdCards.length === 1 && (/^(Partner|Friends forever)/m.test(cmdCards[0].oracle) || /Choose a Background/.test(cmdCards[0].oracle))
-  const importList = async () => {
-    setBusy(true)
-    const r = parseList(d.list)
-    const still: string[] = []
-    for (const nm of r.missing) { const c = await fetchCardOnline(nm); if (c) r.deck.push({ name: c.name, n: 1 }); else still.push(nm) }
-    onChange({ ...d, deck: r.deck.length ? r.deck : d.deck, cmds: r.cmds.length ? r.cmds : d.cmds, deckName: r.cmds[0] ? `${r.cmds[0]} (lista)` : d.deckName, missing: still })
-    setBusy(false)
-  }
-  return (
-    <div className={`${panel} flex flex-col gap-3 p-3`}>
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="h-6 w-1 rounded-full" style={{ background: SEATC[i] }} />
-        <input value={d.name} onChange={e => onChange({ ...d, name: e.target.value })} className="h-9 w-32 rounded-md border border-white/10 bg-[#0D0F12] px-2 text-[15px] text-stone-100 outline-none focus:border-[#C89B3C]" aria-label="Nome" />
-        <div className="flex rounded-md border border-white/10 p-0.5">
-          {(['human', 'bot', 'off'] as const).map(k => <button key={k} type="button" onClick={() => onChange({ ...d, kind: k })}
-            className={`h-8 rounded px-2.5 text-[13px] ${d.kind === k ? 'bg-[#C89B3C] text-[#0D0F12]' : 'text-stone-400'}`}>{{ human: 'Umano', bot: 'Bot', off: 'Vuoto' }[k]}</button>)}
-        </div>
-        {d.kind === 'bot' && <div className="flex rounded-md border border-white/10 p-0.5">
-          {(['goldfish', 'active', 'interactive'] as BotProfile[]).map(k => <button key={k} type="button" onClick={() => onChange({ ...d, profile: k })} title={{ goldfish: 'Non fa niente: utile per misurare la velocità del tuo mazzo', active: 'Gioca terre e creature e attacca', interactive: 'Come Attivo, più rimozioni e contromagie dalla sua mano' }[k]}
-            className={`h-8 rounded px-2.5 text-[13px] ${d.profile === k ? 'bg-white/10 text-stone-100' : 'text-stone-500'}`}>{BOT_IT[k]}</button>)}
-        </div>}
-      </div>
-      {d.kind !== 'off' && <>
-        <div className="flex flex-wrap items-center gap-2">
-          {cmdCards.map((c, k) => (
-            <span key={k} className="flex items-center gap-1.5 rounded-md border border-[#C89B3C]/40 px-2 py-1 text-[13px] text-stone-100" title={c.oracle}>
-              <Crown className="h-3.5 w-3.5" style={{ color: GOLD }} />{c.name}<Identity ci={c.ci} size={11} />
-              <button type="button" onClick={() => onChange({ ...d, cmds: d.cmds.filter((_, j) => j !== k) })} className="text-stone-500 hover:text-stone-200" aria-label="Rimuovi"><X className="h-3.5 w-3.5" /></button>
-            </span>
-          ))}
-          {(cmdCards.length === 0 || canSecond) && <CardSearch commander={fmt === 'pdh' ? 'pdh' : 'edh'} placeholder={cmdCards.length ? 'Partner o Background' : fmt === 'pdh' ? 'Comandante non comune' : 'Cerca il comandante'} onPick={c => onChange({ ...d, cmds: [...d.cmds, c.name] })} />}
-          {cmdCards[0] && <button type="button" className={btnLine} onClick={() => onChange({ ...d, deck: genDeck(cmdCards[0], fmt).filter(e => !d.cmds.includes(e.card.name)).map(e => ({ name: e.card.name, n: e.n })).slice(0, 100 - d.cmds.length), deckName: `${cmdCards[0].name} (automatico)` })}><Wand2 className="h-4 w-4" />Mazzo automatico</button>}
-        </div>
-        <details className="rounded-md border border-white/10">
-          <summary className="cursor-pointer px-2.5 py-2 text-[13px] text-stone-300">Incolla lista (Moxfield / Archidekt) · {d.deck.reduce((a, e) => a + e.n, 0) + d.cmds.length} carte · {d.deckName || 'nessun mazzo'}</summary>
-          <div className="flex flex-col gap-2 p-2.5 pt-0">
-            <textarea value={d.list} onChange={e => onChange({ ...d, list: e.target.value })} rows={6} placeholder={'Commander\n1 Glissa, the Traitor\n\nDeck\n1 Sol Ring (C21) 263\n1 Llanowar Elves\n...'}
-              className="rounded-md border border-white/10 bg-[#0D0F12] p-2 font-mono text-[13px] text-stone-100 outline-none focus:border-[#C89B3C]" />
-            <div className="flex items-center gap-2"><button type="button" className={btnGold} onClick={importList} disabled={busy}>{busy ? 'Cerco le carte…' : 'Importa'}</button>
-              {d.missing.length > 0 && <span className="text-[12px] text-red-300">Non trovate: {d.missing.join(', ')}</span>}</div>
-          </div>
-        </details>
-        {issues.length > 0 ? <ul className="flex flex-col gap-0.5 text-[12px] text-amber-200">{issues.map(x => <li key={x} className="flex gap-1.5"><Ban className="mt-0.5 h-3 w-3 shrink-0" />{x}</li>)}</ul>
-          : <span className="flex items-center gap-1.5 text-[12px] text-emerald-300"><Check className="h-3.5 w-3.5" />Mazzo valido per {FMT[fmt].name}</span>}
-      </>}
-    </div>
-  )
-}
-
 /* ---------------- room (multiplayer) ---------------- */
 type Room = { emit: (topic: string, data: unknown) => void; on: (topic: string, fn: (d: unknown, from?: unknown) => void) => void; presence: (p: unknown) => void; onPeers: (fn: (peers: { you?: boolean; state?: { id?: string; name?: string } }[]) => void) => void }
 declare global { interface Window { claude?: { use: (n: string) => Promise<unknown> } } }
@@ -375,14 +297,21 @@ export default function App() {
 }
 
 function TableApp() {
-  const [fmt, setFmt] = useState<Fmt>('edh')
-  const [drafts, setDrafts] = useState<Draft[]>(() => [0, 1, 2, 3].map(i => mkDraft(i, 'edh')))
+  const readRoute = () => { const h = location.hash.slice(1); return ['gioca', 'mazzi', 'builder', 'tavolo'].includes(h) ? h : 'gioca' }
+  const [route, setRoute] = useState(readRoute)
+  useEffect(() => { const f = () => setRoute(readRoute()); window.addEventListener('hashchange', f); return () => window.removeEventListener('hashchange', f) }, [])
+  const nav = (r: string) => { if (location.hash.slice(1) !== r) location.hash = r; setRoute(r) }
+  const [decks, setDecks] = useState<Deck[]>([])
+  const [where, setWhere] = useState('browser')
+  const starters = useMemo(() => buildStarters(pdhDefaults()), [])
+  const [editing, setEditing] = useState<Deck | null>(null)
+  const reload = () => listDecks().then(r => { setDecks(r.decks); setWhere(r.where) })
+  useEffect(() => { reload() }, [])
   const [t, setT] = useState<Table | null>(null)
   const tRef = useRef<Table | null>(null); tRef.current = t
   const hist = useRef<Table[]>([])
   const [view, setView] = useState(0)
   const [sel, setSel] = useState<{ kind: 'perm'; uid: number } | { kind: 'hand'; idx: number } | null>(null)
-  const [setupOpen, setSetupOpen] = useState(true)
   const [expand, setExpand] = useState<number | null>(null)
   const [logOpen, setLogOpen] = useState(true)
   const [zone, setZone] = useState<{ seat: number; z: 'gy' | 'ex' | 'lib' | 'top'; n?: number } | null>(null)
@@ -410,7 +339,7 @@ function TableApp() {
         room.current = r
         r.presence({ id: ME, name: myName })
         r.onPeers(ps => setPeers(ps.map(p => ({ id: p.state?.id || '', name: p.state?.name || '?' })).filter(p => p.id)))
-        r.on('state', d => { const x = d as Table; if (!x || typeof x.v !== 'number') return; const cur = tRef.current; if (!cur || x.v > cur.v || (x.v === cur.v && x.by < cur.by)) { hist.current.push(x); hist.current = hist.current.slice(-80); if (!cur) setSetupOpen(false); setT(x) } })
+        r.on('state', d => { const x = d as Table; if (!x || typeof x.v !== 'number') return; const cur = tRef.current; if (!cur || x.v > cur.v || (x.v === cur.v && x.by < cur.by)) { hist.current.push(x); hist.current = hist.current.slice(-80); if (!cur) setRoute('tavolo'); setT(x) } })
         r.on('hello', () => { const cur = tRef.current; if (cur && isHost()) r.emit('state', cur) })
         r.emit('hello', { id: ME })
       } catch { /* room unavailable: local table */ }
@@ -436,14 +365,16 @@ function TableApp() {
   const otherHumans = (x: Table) => x.seats.some((s, i) => s.kind === 'human' && !s.lost && i !== view && (online ? s.owner && s.owner !== ME : true))
 
   /* start */
-  const start = () => {
+  const lastStart = useRef<{ seats: StartSeat[]; fmt: Fmt } | null>(null)
+  const start = (seats?: StartSeat[], fmt?: Fmt) => {
+    const cfg = seats && fmt ? { seats, fmt } : lastStart.current; if (!cfg) return
+    lastStart.current = cfg
     const seed = Math.floor(Math.random() * 1e9)
-    const x = newTable(drafts.map(d => ({ name: d.name, kind: d.kind, profile: d.profile, cmds: d.cmds, deck: d.deck, deckName: d.deckName })), fmt, seed, ME)
+    const x = newTable(cfg.seats.map(z => ({ name: z.name, kind: z.kind, profile: z.profile, cmds: z.deck.cmds, deck: z.deck.cards, deckName: z.deck.name })), cfg.fmt, seed, ME)
     x.seats.forEach((s, i) => { if (s.kind === 'human' && i === 0) s.owner = ME })
     hist.current = []
-    publish(x); setView(Math.max(0, x.seats.findIndex(s => s.kind === 'human'))); setSetupOpen(false); setSel(null); setBottomSel([])
+    publish(x); setView(0); setSel(null); setBottomSel([]); nav('tavolo')
   }
-
   /* bots (host only) */
   useEffect(() => {
     if (!t || !t.started || paused || winner(t) !== null || !isHost()) return
@@ -486,10 +417,36 @@ function TableApp() {
   })
   useEffect(() => { if (!toast) return; const id = setTimeout(() => setToast(''), 3500); return () => clearTimeout(id) }, [toast])
 
-  if (!t || setupOpen) return (
-    <Setup fmt={fmt} setFmt={f => { setFmt(f); setDrafts([0, 1, 2, 3].map(i => mkDraft(i, f))) }} drafts={drafts} setDrafts={setDrafts} onStart={start}
-      onClose={t ? () => setSetupOpen(false) : undefined} online={online} peers={peers} myName={myName} setMyName={setMyName} />
+  const header = (
+    <header className="flex flex-wrap items-center gap-3 border-b border-[#C89B3C]/20 px-4 py-2.5">
+      <Crown className="h-5 w-5" style={{ color: GOLD }} />
+      <span className="font-display text-[19px] font-bold tracking-tight text-stone-50">WizBattler</span>
+      <nav className="ml-2 flex gap-1">
+        {([['gioca', 'Gioca'], ['mazzi', 'Mazzi'], ...(t ? [['tavolo', 'Tavolo']] : [])] as [string, string][]).map(([r, l]) =>
+          <button key={r} type="button" onClick={() => nav(r)} className={`h-8 rounded-md px-3 text-[13.5px] font-medium ${route === r || (r === 'mazzi' && route === 'builder') ? 'bg-[#C89B3C] text-[#0D0F12]' : 'text-stone-300 hover:bg-white/5'}`}>{l}</button>)}
+      </nav>
+    </header>
   )
+  const newDeck = (): Deck => ({ id: newId(), name: 'Nuovo mazzo', fmt: (sessionStorage.getItem('wb-fmt') as Fmt) || 'edh', cmds: [], cards: [], updated: 0 })
+  if (route !== 'tavolo' || !t) return (
+    <div className="min-h-screen bg-[#0D0F12] text-stone-200">
+      {header}
+      {route === 'mazzi' && <DecksPage decks={decks} starters={starters} images={images} where={where}
+        onEdit={d => { setEditing(d); nav('builder') }} onNew={() => { setEditing(newDeck()); nav('builder') }}
+        onPlay={d => { try { sessionStorage.setItem('wb-fmt', d.fmt); sessionStorage.setItem('wb-pick', d.id) } catch { /* storage off */ } nav('gioca') }}
+        onDelete={async d => { await deleteDeck(d.id); reload() }}
+        onCopy={async d => { const c = await saveDeck({ ...d, id: newId(), name: d.name + ' (mio)', starter: false }); await reload(); setEditing(c); nav('builder') }} />}
+      {route === 'builder' && <Builder key={editing?.id || 'new'} initial={editing || newDeck()} images={images}
+        onSave={async d => { const s = await saveDeck(d); setEditing(s); await reload() }} onBack={() => nav('mazzi')}
+        onDelete={async d => { await deleteDeck(d.id); await reload(); nav('mazzi') }} />}
+      {(route === 'gioca' || (route === 'tavolo' && !t)) && <PlayPage decks={decks} starters={starters} images={images} onNav={r => { if (r === 'builder') setEditing(newDeck()); nav(r) }} onStart={(s, f) => start(s, f)}
+        roomInfo={online ? `Stanza attiva: ${peers.map(p => p.name).join(', ')}. Chi apre la pagina vede la partita e può sedersi a un posto libero.` : 'Per giocare in più persone aprite questa pagina da più dispositivi (condivisa come Contributor). Da soli, il tavolo resta su questo schermo.'} />}
+    </div>
+  )
+  const OLD_SETUP = (
+    null
+  )
+  void OLD_SETUP
 
   const mine = online ? t.seats.findIndex(s => s.owner === ME) : -1
   if (mine >= 0 && mine !== view) setTimeout(() => setView(mine), 0)
@@ -559,7 +516,7 @@ function TableApp() {
             </select></div>
           <button type="button" onClick={() => setImages(v => !v)} className={btnGhost} title="Immagini da Scryfall (non caricano dentro claude.ai)"><ImageIcon className="h-4 w-4" />{images ? 'Immagini' : 'Testo'}</button>
           <button type="button" onClick={() => setLogOpen(v => !v)} className={btnGhost}><ScrollText className="h-4 w-4" />Cronaca</button>
-          <button type="button" onClick={() => setSetupOpen(true)} className={btnLine}><Settings2 className="h-4 w-4" />Setup</button>
+          <button type="button" onClick={() => nav('gioca')} className={btnLine}><Settings2 className="h-4 w-4" />Nuovo incontro</button>
         </div>
       </header>
 
@@ -607,7 +564,7 @@ function TableApp() {
               </> : <span className="text-stone-400">In attesa di approvazione…</span>}
             </div>
           )}
-          {W !== null && <div className="flex items-center gap-2 rounded-lg border border-[#C89B3C]/60 bg-[#C89B3C]/10 px-3 py-2 text-[14px]"><Crown className="h-4 w-4" style={{ color: GOLD }} /><b>{t.seats[W].name} vince la partita.</b><button type="button" className={btnGold + ' ml-auto h-8'} onClick={start}><RotateCcw className="h-4 w-4" />Rivincita</button></div>}
+          {W !== null && <div className="flex items-center gap-2 rounded-lg border border-[#C89B3C]/60 bg-[#C89B3C]/10 px-3 py-2 text-[14px]"><Crown className="h-4 w-4" style={{ color: GOLD }} /><b>{t.seats[W].name} vince la partita.</b><button type="button" className={btnGold + ' ml-auto h-8'} onClick={() => start()}><RotateCcw className="h-4 w-4" />Rivincita</button></div>}
 
           {/* bottom row: third opponent + local seat */}
           <div className="grid grid-cols-1 gap-3 lg:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
@@ -798,52 +755,3 @@ function TokenModal({ open, onClose, onCreate }: { open: boolean; onClose: () =>
   )
 }
 
-/* ---------------- setup screen ---------------- */
-function Setup({ fmt, setFmt, drafts, setDrafts, onStart, onClose, online, peers, myName, setMyName }: {
-  fmt: Fmt; setFmt: (f: Fmt) => void; drafts: Draft[]; setDrafts: (d: Draft[]) => void; onStart: () => void; onClose?: () => void
-  online: boolean; peers: { id: string; name: string }[]; myName: string; setMyName: (s: string) => void
-}) {
-  const live = drafts.filter(d => d.kind !== 'off').length
-  return (
-    <div className="min-h-screen bg-[#0D0F12] px-4 py-6 text-stone-200 sm:px-8">
-      <div className="mx-auto flex max-w-6xl flex-col gap-5">
-        <div className="flex flex-wrap items-end gap-4">
-          <div>
-            <p className="flex items-center gap-2 text-[13px]" style={{ color: GOLD }}><Crown className="h-4 w-4" />WizBattler · Commander e Pauper Commander da 2 a 4 giocatori</p>
-            <h1 className="font-display mt-1 text-[38px] font-bold leading-[1.05] text-stone-50">Prepara la partita</h1>
-          </div>
-          <div className="ml-auto flex gap-2">
-            {onClose && <button type="button" className={btnGhost} onClick={onClose}>Torna al tavolo</button>}
-            <button type="button" className={btnGold + ' h-11 px-5 text-[15px]'} disabled={live < 1} onClick={onStart}><Play className="h-4 w-4" />Inizia con {live} giocator{live === 1 ? 'e' : 'i'}</button>
-          </div>
-        </div>
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-          {(['edh', 'pdh'] as Fmt[]).map(f => (
-            <button key={f} type="button" onClick={() => setFmt(f)} className={`${panel} flex flex-col items-start gap-1 p-4 text-left ${fmt === f ? 'border-[#C89B3C] ring-1 ring-[#C89B3C]' : 'hover:border-[#C89B3C]/50'}`}>
-              <span className="font-display text-[20px] font-bold text-stone-50">{FMT[f].name}</span>
-              <span className="text-[13.5px] text-stone-400">{FMT[f].life} punti vita · {FMT[f].cmd} danni da comandante · {f === 'edh' ? 'comandante leggendario, 99 carte singleton' : 'comandante creatura non comune, 99 carte comuni'}</span>
-            </button>
-          ))}
-        </div>
-        <div className="flex flex-wrap items-center gap-3">
-          <span className="text-[13.5px] text-stone-400">Giocatori al tavolo</span>
-          <div className="flex rounded-md border border-[#C89B3C]/30 p-0.5">
-            {[2, 3, 4].map(n => <button key={n} type="button" onClick={() => setDrafts(drafts.map((d, i) => i < n ? (d.kind === 'off' ? { ...d, kind: 'bot' } : d) : { ...d, kind: 'off' }))}
-              className={`h-9 rounded px-4 text-[15px] font-semibold ${live === n ? 'bg-[#C89B3C] text-[#0D0F12]' : 'text-stone-400'}`}>{n}</button>)}
-          </div>
-          <span className="text-[12.5px] text-stone-500">{live === 2 ? 'Duello: tu contro un avversario, umano o bot.' : 'Ognuno attacca chi vuole; i bot scelgono il giocatore più vicino a perdere.'}</span>
-        </div>
-        <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-          {drafts.map((d, i) => d.kind === 'off' && i >= live ? null : <SeatSetup key={i} d={d} i={i} fmt={fmt} onChange={nd => setDrafts(drafts.map((x, j) => j === i ? nd : x))} />)}
-        </div>
-        <div className={`${panel} flex flex-wrap items-center gap-3 p-4 text-[13.5px]`}>
-          <Users className="h-5 w-5" style={{ color: GOLD }} />
-          {online ? <span>Stanza attiva: {peers.map(p => p.name).join(', ')}. Ogni azione arriva a tutti; ognuno vede la propria mano.</span>
-            : <span className="text-stone-400">Per giocare in più persone apri questa pagina da più dispositivi (pagina condivisa come Contributor). Senza altre persone collegate il tavolo resta locale: puoi passare da un posto all'altro con «Vedi come».</span>}
-          <label className="ml-auto flex items-center gap-2 text-[12px] text-stone-400">Il tuo nome<input value={myName} onChange={e => setMyName(e.target.value)} className="h-8 w-32 rounded-md border border-white/10 bg-[#0D0F12] px-2 text-[14px] text-stone-100" /></label>
-        </div>
-        <p className="text-[12px] text-stone-500">Dati carte: Scryfall ({DB_META.count.toLocaleString('it-IT')} carte). Il tavolo automatizza solo le azioni meccaniche: pescare, mescolare, tappare, pedine, segnalini, punti vita, veleno, tassa e danni da comandante, danni di combattimento. Gli effetti scritti sulle carte li risolvete voi. Archetipi a 60 carte del vecchio simulatore: {ARCHETYPES.map(a => a.name).join(', ')}.</p>
-      </div>
-    </div>
-  )
-}
