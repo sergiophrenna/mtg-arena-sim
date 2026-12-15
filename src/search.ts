@@ -9,8 +9,10 @@
 
    The bot never sees hidden cards: view() strips the opponents' hands and libraries, and the order of its own
    library, before anything else runs. */
+import { abilities, activate, hasScript, recalc, scripted } from './effects'
 import { type CardDef, type Color, cmc, commanderDeck, findCard } from './cards'
 import {
+  canAttack, legalTarget, finishes,
   type Table, type Seat, type Perm, type Plan, FMT, card, def, has, isCreature, isLand, pw, tg, pname, canBlock, canPay, cmdCost, pay, draw, leave, log,
   castFromHand, castCommander, nextPhase, declareAttack, botStep, aiBlock, aiAttack, checkLoss, setQuiet, deckPlan, findPerm,
   isRemoval, isRamp, isDraw, value, fight, opponents, creatures, threat,
@@ -21,6 +23,7 @@ export type Act =
   | { k: 'cmd'; slot: number }
   | { k: 'kill'; name: string; uid: number }
   | { k: 'burn'; name: string; seat: number }
+  | { k: 'use'; key: string }
   | { k: 'pass' }
   | { k: 'atk'; m: [number, number][] }       // attacker uid, seat
   | { k: 'blk'; m: [number, number][] }       // blocker uid, attacker uid
@@ -33,6 +36,7 @@ const HIDDEN = '?'
 export function view(t: Table, me: number): Table {
   return {
     ...t, log: [], last: null, undo: null, rs: 0,
+    q: [], ask: null,
     seats: t.seats.map((s, i) => {
       const { plan: _plan, ...pub } = s as SimSeat
       return i === me ? { ...pub, lib: [...s.lib].sort() } : { ...pub, hand: s.hand.map(() => HIDDEN), lib: s.lib.map(() => HIDDEN) }
@@ -73,7 +77,7 @@ function knowledge(v: Table, me: number, decks: string[][]): Know {
 /** One possible world: every seat is played by rules, hidden cards are dealt at random. */
 function deal(v: Table, me: number, kn: Know, r: Rng): Table {
   return {
-    ...v, rs: Math.floor(r() * 2 ** 31), log: [],
+    ...v, rs: Math.floor(r() * 2 ** 31), log: [], q: [], ask: null,
     seats: v.seats.map((s, i): SimSeat => {
       const hidden = i === me ? null : sample(kn.pools[i], s.hand.length + Math.min(LIB, s.lib.length), r)
       return {
@@ -89,7 +93,7 @@ function deal(v: Table, me: number, kn: Know, r: Rng): Table {
 /* ---------- decisions ---------- */
 /** Seat of a master bot that has to decide now, or -1. */
 export function thinker(t: Table): number {
-  if (!t.started) return -1
+  if (!t.started || t.ask) return -1
   const master = (i: number) => t.seats[i].kind === 'bot' && t.seats[i].profile === 'master' && !t.seats[i].lost
   if (t.phase === 'combat' && t.declared) return t.seats.findIndex((s, i) => !s.ready && master(i) && t.seats[t.active].bf.some(p => p.atk === i))
   return master(t.active) && (t.phase === 'main1' || t.phase === 'main2' || t.phase === 'combat') ? t.active : -1
@@ -99,7 +103,6 @@ const mustDecide = (t: Table, me: number) => !t.seats[me].lost && (t.active === 
   : t.phase === 'combat' && t.declared && !t.seats[me].ready && t.seats[t.active].bf.some(p => p.atk === me))
 
 const uniq = <T,>(a: T[]) => [...new Set(a)]
-const canHit = (c: CardDef, p: Perm) => c.effect!.kind === 'destroy' || c.effect!.amount >= tg(p) - p.dmg
 const hitsFace = (c: CardDef) => c.effect?.kind === 'damage' && (c.effect.target === 'any' || c.effect.target === 'opp')
 const dmg = (p: Perm) => pw(p) * (has(p, 'double') ? 2 : 1)
 
@@ -119,27 +122,28 @@ function mainActs(t: Table, me: number): [Act, number][] {
   for (const c of cards) {
     if (c.type === 'land' || !canPay(s, c.cost)) continue
     if (isRemoval(c)) {
-      const ts = opps.flatMap(o => creatures(t.seats[o]).map(p => ({ p, o }))).filter(x => canHit(c, x.p)).sort((a, b) => value(b.p) + threat(t, b.o) * 0.1 - value(a.p) - threat(t, a.o) * 0.1)
+      const ts = opps.flatMap(o => creatures(t.seats[o]).map(p => ({ p, o }))).filter(x => legalTarget(c, x.p, x.o, me, t) && finishes(c, x.p)).sort((a, b) => value(b.p) + threat(t, b.o) * 0.1 - value(a.p) - threat(t, a.o) * 0.1)
       for (const x of ts.slice(0, 3)) out.push([{ k: 'kill', name: c.name, uid: x.p.uid }, value(x.p)])
     }
     if (hitsFace(c)) for (const o of opps) out.push([{ k: 'burn', name: c.name, seat: o }, t.seats[o].life <= c.effect!.amount ? 40 : plan === 'aggro' ? 4 : 1])
-    if (c.type === 'creature' || c.type === 'other' || c.effect?.kind === 'draw' || c.effect?.kind === 'gain') {
+    if (c.type === 'creature' || c.type === 'other' || (c.effect && (c.effect.kind === 'draw' || c.effect.kind === 'gain') && !scripted(c.name)) || hasScript(c, t, me)) {
       let v = 2 + cmc(c) * 1.5
       if (isRamp(c) && t.turn <= 6) v += 8
       if (c.type === 'creature') v += plan === 'aggro' ? 4 : 2
       if (isDraw(c)) v += 3
       if (c.effect?.kind === 'gain') v = 2
-      if (c.sim === 2) v -= 2          // its text is resolved by the players, not by the engine
+      if (c.sim === 2 && !scripted(c.name)) v -= 2          // its text is resolved by the players, not by the engine
       out.push([{ k: 'cast', name: c.name }, v])
     }
   }
+  for (const a of abilities(t, me)) if (a.s > 0) out.push([{ k: 'use', key: a.k }, a.s])
   return out
 }
 
 /** Attacks worth looking at: the rules' own choice, plus for each opponent everything, the safe part, the evasive part. */
 function attackActs(t: Table, me: number): [Act, number][] {
   const s = t.seats[me], opps = opponents(t, me)
-  const c = creatures(s).filter(p => !p.tapped && (!p.sick || has(p, 'haste')) && pw(p) > 0)
+  const c = creatures(s).filter(p => canAttack(p) && pw(p) > 0)
   const atk = (ps: Perm[], o: number): Act => ({ k: 'atk', m: ps.map(p => [p.uid, o]) })
   const out: [Act, number][] = [[{ k: 'atk', m: [] }, 3]]
   if (!c.length || !opps.length) return out
@@ -178,7 +182,7 @@ function blockActs(t: Table, me: number): [Act, number][] {
   }
   for (const n of uniq(s.hand)) {
     const c = card(n); if (c?.type !== 'instant' || !isRemoval(c) || !canPay(s, c.cost)) continue
-    for (const a of atk.filter(a => canHit(c, a)).slice(0, 3)) out.push([{ k: 'kill', name: n, uid: a.uid }, value(a)])
+    for (const a of atk.filter(a => legalTarget(c, a, t.active, me, t) && finishes(c, a)).slice(0, 3)) out.push([{ k: 'kill', name: n, uid: a.uid }, value(a)])
   }
   return out
 }
@@ -200,27 +204,14 @@ export function options(t: Table, me: number): Opt[] {
 /** Carry out a decision, on the real table or on an imagined one. Returns false if it is not legal there. */
 export function apply(t: Table, me: number, a: Act): boolean {
   const s = t.seats[me]
-  const spend = (name: string) => { const i = s.hand.indexOf(name); if (i < 0 || !pay(s, card(name)!.cost)) return false; s.hand.splice(i, 1); s.gy.push(name); return true }
+  const play = (name: string, pick?: string) => { const i = s.hand.indexOf(name); return i >= 0 && castFromHand(t, me, i, false, pick).ok }
   switch (a.k) {
-    case 'land': case 'cast': {
-      const i = s.hand.indexOf(a.name), e = card(a.name)?.effect; if (i < 0 || (a.k === 'land' && s.landPlayed)) return false
-      const r = castFromHand(t, me, i); if (!r.ok) return false
-      if (!r.countered && a.k === 'cast') {
-        if (e?.kind === 'draw') draw(t, me, e.amount)
-        if (e?.kind === 'gain') { s.life += e.amount; log(t, me, 'life', `${s.name} guadagna ${e.amount} punti vita (${s.life}).`) }
-      }
-      return true
-    }
+    case 'land': return !s.landPlayed && play(a.name)
+    case 'cast': return play(a.name)
     case 'cmd': return castCommander(t, me, a.slot).ok
-    case 'kill': {
-      const f = findPerm(t, a.uid); if (!f || !spend(a.name)) return false
-      log(t, me, 'bot', `${s.name} ${t.active === me ? 'lancia' : 'risponde con'} ${a.name} su ${pname(f.p)} di ${t.seats[f.i].name}.`)
-      leave(t, a.uid, 'gy'); return true
-    }
-    case 'burn': {
-      const o = t.seats[a.seat], n = card(a.name)?.effect?.amount ?? 0; if (!o || o.lost || !spend(a.name)) return false
-      o.life -= n; log(t, me, 'bot', `${s.name} lancia ${a.name}: ${n} danni a ${o.name}.`); checkLoss(t); return true
-    }
+    case 'kill': return !!findPerm(t, a.uid) && play(a.name, 'u' + a.uid)
+    case 'burn': return !t.seats[a.seat].lost && play(a.name, 's' + a.seat)
+    case 'use': return activate(t, me, a.key)
     case 'pass': nextPhase(t); return true
     case 'atk': {
       for (const [u, o] of a.m) { const p = s.bf.find(x => x.uid === u); if (p && !p.tapped && !t.seats[o].lost) p.atk = o }
@@ -240,7 +231,7 @@ function strength(t: Table, s: Seat) {
   for (const p of s.bf) {
     if (isCreature(p)) v += value(p) * 0.9
     else if (isLand(p)) lands++
-    else { const c = def(p); if (c) v += 1.5 + cmc(c) * 0.8 }
+    else { const c = def(p); v += c ? 1.5 + cmc(c) * 0.8 + (p.loy || 0) * 0.3 : 0.8 }
   }
   v += Math.min(lands, 8) * 1.8 + Math.max(0, lands - 8) * 0.5 + Math.min(s.hand.length, 9) * 2
   v += 6 * Math.sqrt(Math.max(0, s.life))
@@ -281,7 +272,8 @@ export function search(v: Table, me: number, decks: string[][], lim: Limits): Ch
   const t0 = performance.now(), max = lim.iters ?? 20000
   setQuiet(true)
   try {
-    const first = options(deal(v, me, kn, r), me)
+    const t1 = deal(v, me, kn, r); recalc(t1)
+    const first = options(t1, me)
     const acts = new Map(first.map(o => [o.key, o.a]))
     if (first.length > 1) while (iters < max && (iters < 8 || performance.now() - t0 < lim.ms)) {
       const t = deal(v, me, kn, r)

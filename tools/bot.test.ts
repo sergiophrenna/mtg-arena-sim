@@ -67,7 +67,7 @@ const ok = (name: string, c: boolean, info: unknown = '') => { if (!c) bad++; co
     if (ph === 1) t.phase = 'combat'
     if (ph === 2) { t.active = 1; t.phase = 'combat'; t.declared = true; t.seats[0].ready = false; for (const p of t.seats[1].bf) if (pw(p) > 0) p.atk = 0; if (thinker(t) < 0) continue }
     const before = JSON.stringify(t)
-    for (const o of options(t, 0)) { const x = structuredClone(t); if (!apply(x, 0, o.a)) illegal++ }
+    for (const o of options(t, 0)) { const x = structuredClone(t); if (!apply(x, 0, o.a)) { illegal++; if (illegal < 4) console.log('     ', o.key) } }
     const j = job(t, 0, 120); weight = Math.max(weight, JSON.stringify(jobCards(j)).length)
     const t0 = performance.now(), c = search(j.v, 0, j.decks, { ms: 120 }), dt = performance.now() - t0
     if (options(t, 0).length > 1) { fewest = Math.min(fewest, c.iters); times.push(c.iters / dt * 900); n++ }

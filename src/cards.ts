@@ -3,10 +3,13 @@ export type Color = 'W' | 'U' | 'B' | 'R' | 'G'
 export type Mana = Color | 'C'
 export const COLORS: Color[] = ['W', 'U', 'B', 'R', 'G']
 export type KW = 'flying' | 'reach' | 'first' | 'double' | 'deathtouch' | 'trample' | 'lifelink' | 'haste' | 'vigilance'
-export const KWS: KW[] = ['flying', 'reach', 'first', 'double', 'deathtouch', 'trample', 'lifelink', 'haste', 'vigilance']
+  | 'flash' | 'menace' | 'defender' | 'hexproof' | 'shroud' | 'ward' | 'indestructible' | 'prowess' | 'infect' | 'undying' | 'persist' | 'fear' | 'intimidate' | 'shadow' | 'horsemanship' | 'skulk' | 'unblockable' | 'noblock' | 'mustattack'
+export const KWS: KW[] = ['flying', 'reach', 'first', 'double', 'deathtouch', 'trample', 'lifelink', 'haste', 'vigilance',
+  'flash', 'menace', 'defender', 'hexproof', 'shroud', 'ward', 'indestructible', 'prowess', 'infect', 'undying', 'persist', 'fear', 'intimidate', 'shadow', 'horsemanship', 'skulk', 'unblockable', 'noblock', 'mustattack']
 export const KW_IT: Record<KW, string> = {
   flying: 'Volare', reach: 'Raggiungere', first: 'Attacco improvviso', double: 'Doppio attacco',
   deathtouch: 'Tocco letale', trample: 'Travolgere', lifelink: 'Legame vitale', haste: 'Rapidità', vigilance: 'Cautela',
+  flash: 'Lampo', menace: 'Minacciare', defender: 'Difensore', hexproof: 'Anti-malocchio', shroud: 'Velo', ward: 'Egida', indestructible: 'Indistruttibile', prowess: 'Prodezza', infect: 'Infettare', undying: 'Immortale', persist: 'Persistere', fear: 'Paura', intimidate: 'Intimidire', shadow: 'Ombra', horsemanship: 'Cavalcare', skulk: 'Sgusciare', unblockable: 'Non può essere bloccata', noblock: 'Non può bloccare', mustattack: 'Attacca ogni turno se può',
 }
 export type CardType = 'creature' | 'land' | 'instant' | 'sorcery' | 'other'
 export const TYPE_IT: Record<CardType, string> = { creature: 'Creatura', land: 'Terra', instant: 'Istantaneo', sorcery: 'Stregoneria', other: 'Permanente' }
@@ -70,11 +73,28 @@ export const findCard = (name: string) => { let c = exact.get(name); if (!c) { c
 export function registerCards(cs: CardDef[]) { for (const c of cs) { byKey.set(norm(c.name), c); exact.set(c.name, c) } }
 export const cardById = findCard
 
+/** Keywords beyond the nine stored in the database, read from the lines of the card text. */
+const LINE: Record<string, KW> = { 'this creature can\'t be blocked': 'unblockable', 'this creature can\'t block': 'noblock', 'this creature attacks each combat if able': 'mustattack' }
+const MORE = new Set<string>(KWS.slice(9))
+function moreKw(oracle: string): KW[] {
+  const out: KW[] = []
+  for (const l of oracle.split('\n')) {
+    const s = l.replace(/\([^)]*\)/g, '').trim().replace(/\.$/, '').toLowerCase()
+    if (LINE[s]) { out.push(LINE[s]); continue }
+    if (s.length > 90) continue
+    const ws = s.split(/[,;] /).map(w => w.startsWith('ward') ? 'ward' : w)
+    for (const w of ws) if (MORE.has(w)) out.push(w as KW)
+  }
+  return out
+}
+/** Removal the importer did not recognise. */
+const PATCH: Record<string, [EffectKind, number, TargetKind]> = { 'Bleed Dry': ['destroy', 0, 'creature'] }
 function fromRow(r: Row): CardDef {
-  const [name, cost, t, p, tt, mask, eff, ci, flags, prod, sim, typeLine, oracle] = r
+  const [name, cost, t, p, tt, mask, eff0, ci, flags, prod, sim, typeLine, oracle] = r, eff = eff0 || PATCH[name]
   return {
     id: name, name, type: T[t], cost: parseCost(cost), costText: cost, typeLine, oracle,
-    ...(t === 'c' ? { power: p ?? 0, toughness: tt ?? 1, kw: KWS.filter((_, i) => mask & (1 << i)) } : {}),
+    ...(t === 'c' ? { power: p ?? 0, toughness: tt ?? 1 } : {}),
+    kw: [...KWS.slice(0, 9).filter((_, i) => mask & (1 << i)), ...moreKw(oracle)],
     ...(prod ? { produces: [...prod] as Mana[] } : {}),
     ...(eff ? { effect: { kind: eff[0], amount: eff[1], target: eff[2] } } : {}),
     ci: [...ci] as Color[], legal: !!(flags & 1), canCmd: !!(flags & 2), pdh: !!(flags & 4), pdhCmd: !!(flags & 8), sim,

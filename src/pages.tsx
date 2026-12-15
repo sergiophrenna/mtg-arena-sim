@@ -70,13 +70,13 @@ function DeckPicker({ label, value, decks, onPick, images }: { label: string; va
 
 /* ---------- play page ---------- */
 export type Opp = 'human' | BotProfile
-const OPP_IT: Record<Opp, string> = { human: 'Altri giocatori', goldfish: 'Goldfish', easy: 'Bot facile', medium: 'Bot intermedio', hard: 'Bot esperto', master: 'Bot maestro' }
+const OPP_IT: Record<Opp, string> = { human: 'Altri giocatori', ...BOT_IT }
 const OPP_DESC: Record<Opp, string> = {
   human: 'Gli altri posti sono umani: stesso schermo, oppure da altri dispositivi con la pagina aperta.',
-  goldfish: 'Il bot gioca solo le terre: misuri in quanti turni il tuo mazzo chiude la partita.',
+  goldfish: 'Non si muove: il bot gioca solo le terre, non attacca e non blocca. Misuri in quanti turni il tuo mazzo chiude la partita.',
   easy: 'Gioca una carta a caso per turno, attacca a casaccio e blocca di rado. Per imparare.',
   medium: 'Gioca le carte più grosse e attacca quando gli conviene, ma spreca mana, non tiene difese e non interagisce quasi mai. Si batte.',
-  hard: "Legge la strategia del suo mazzo (aggro, midrange, controllo, rampa, pedine) e gioca come un esperto: usa bene il mana, tiene aperte contromagie e rimozioni, fa i conti del combattimento, attacca chi è in testa e cerca il letale anche con i danni da comandante. Non guarda mai la tua mano né il tuo grimorio.",
+  hard: '',   // rules only: the master bot's model of every player, not offered as an opponent
   master: 'Prima di ogni mossa immagina centinaia di seguiti della partita, ogni volta con mani avversarie diverse e plausibili, e sceglie quella che regge meglio. Ci mette fino a un secondo. Non vede la tua mano né il tuo grimorio: li ipotizza dal comandante.',
 }
 export interface StartSeat { name: string; kind: 'human' | 'bot'; profile: BotProfile; deck: Deck }
@@ -118,7 +118,7 @@ export function PlayPage({ decks, starters, images, onStart, onNav, roomInfo }: 
         <div>
           <div className="mb-1.5 text-[12px] font-semibold text-stone-400">Avversari</div>
           <div className="flex flex-wrap gap-1 rounded-lg border border-white/10 p-1">
-            {(['human', 'goldfish', 'easy', 'medium', 'hard', 'master'] as Opp[]).map(o => <button key={o} type="button" className={seg(opp === o)} onClick={() => setOpp(o)}>{OPP_IT[o]}</button>)}
+            {(['human', 'goldfish', 'easy', 'medium', 'master'] as Opp[]).map(o => <button key={o} type="button" className={seg(opp === o)} onClick={() => setOpp(o)}>{OPP_IT[o]}</button>)}
           </div>
           <p className="mt-1.5 text-[12.5px] text-stone-500">{OPP_DESC[opp]}</p>
         </div>

@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Swords, Shield, Moon, Feather, Zap, Skull, ChevronsRight, HeartPulse, Rabbit, Eye, ArrowUpToLine, Heart, Crown, Bot, User,
-  Undo2, Settings2, X, Plus, Minus, Shuffle, Layers, Hand, Maximize2, Copy, ScrollText, Sparkles, Droplet, Users, Wand2,
+  Hourglass, Ghost, ShieldBan, ShieldCheck, Flame, Footprints, Bug, Undo2, Settings2, X, Plus, Minus, Shuffle, Layers, Hand, Maximize2, Copy, ScrollText, Sparkles, Droplet, Users, Wand2,
   SkipForward, BookOpen, Archive, Check, Ban, Play, Pause, RotateCcw, Search, ImageIcon, MoreVertical, ChevronRight, Upload,
 } from 'lucide-react'
 import { PlayPage, DecksPage, Builder, buildStarters, type StartSeat } from './pages'
 import { DeckView } from './deckview'
 import { thinker, apply as applyAct } from './search'
 import { think } from './think'
+import { abilities, activate, answer, scripted } from './effects'
 import { type Deck, listDecks, saveDeck, deleteDeck, newId } from './decks'
 import {
   type CardDef, type Color, COLORS, type KW, KWS, KW_IT, SIM_IT, cmc, findCard, searchCards, loadDB, DB_META, fetchCardOnline, ARCHETYPES,
@@ -21,7 +22,8 @@ import {
 /* Visual system: slate black ground, translucent anthracite panels, hairline gold frames, WUBRG badges. */
 export const GOLD = '#C89B3C'
 export const SEATC = ['#C89B3C', '#6E9BE8', '#D0675F', '#5DB384']
-const KW_ICON: Record<KW, typeof Feather> = { flying: Feather, reach: ArrowUpToLine, first: Zap, double: Zap, deathtouch: Skull, trample: ChevronsRight, lifelink: HeartPulse, haste: Rabbit, vigilance: Eye }
+const KW_ICON: Record<KW, typeof Feather> = { flying: Feather, reach: ArrowUpToLine, first: Zap, double: Zap, deathtouch: Skull, trample: ChevronsRight, lifelink: HeartPulse, haste: Rabbit, vigilance: Eye,
+  flash: Hourglass, menace: Users, defender: Shield, hexproof: ShieldBan, shroud: ShieldBan, ward: ShieldBan, indestructible: ShieldCheck, prowess: Flame, infect: Bug, undying: RotateCcw, persist: RotateCcw, fear: Ghost, intimidate: Ghost, shadow: Ghost, horsemanship: Footprints, skulk: Footprints, unblockable: Footprints, noblock: Ban, mustattack: Swords }
 export const panel = 'rounded-lg border border-[#C89B3C]/25 bg-[#181B20]/80 backdrop-blur'
 export const btn = 'inline-flex h-9 items-center gap-1.5 rounded-md px-3 text-[13.5px] font-medium transition-colors disabled:opacity-35 disabled:pointer-events-none'
 export const btnGold = btn + ' bg-[#C89B3C] text-[#0D0F12] hover:bg-[#d8ac4d]'
@@ -75,7 +77,7 @@ export function CardTile({ p, name, size, onClick, selected, images, badge, dim 
   const showImg = images && imgOk && !p?.token && !!c
   const P = p ? pw(p) : c?.power, T = p ? tg(p) - p.dmg : c?.toughness
   const isC = p ? isCreature(p) : c?.type === 'creature'
-  const title = p?.token ? `Pedina ${p.token.name} ${p.token.p}/${p.token.t}` : c ? `${c.name}\n${c.typeLine}\n\n${c.oracle}\n\n${SIM_IT[c.sim]}` : name
+  const title = p?.token ? `Pedina ${p.token.name} ${p.token.p}/${p.token.t}` : c ? `${c.name}\n${c.typeLine}\n\n${c.oracle}\n\n${scripted(c.name) ? 'Effetti automatici' : SIM_IT[c.sim]}` : name
   return (
     <button type="button" onClick={onClick} title={title}
       className={`group relative shrink-0 ${W} overflow-hidden rounded-[7px] text-left transition-all duration-200 ease-out
@@ -88,7 +90,7 @@ export function CardTile({ p, name, size, onClick, selected, images, badge, dim 
       ) : (
         <div className={`flex h-full flex-col border bg-[#1d1f24] ${sick ? 'border-dashed border-violet-300/60' : 'border-[#C89B3C]/40'} rounded-[7px]`}>
           <div className="h-1 w-full" style={{ background: p?.token ? '#9aa0a8' : frameBg(c) }} />
-          <div className={`font-card px-1 pt-0.5 font-bold leading-tight text-stone-100 ${size === 'sm' ? 'text-[9.5px] line-clamp-2' : 'text-[11px] line-clamp-2'}`}>{p?.token ? p.token.name : name}</div>
+          <div className={`font-card px-1 pt-0.5 font-bold leading-tight text-stone-100 ${size === 'sm' ? 'text-[9.5px] line-clamp-2' : 'text-[11px] line-clamp-2'}`}>{p ? pname(p) : name}</div>
           {c && size !== 'sm' && <div className="px-1 pt-0.5"><Cost c={c} size={11} /></div>}
           {size !== 'sm' && <div className="truncate px-1 pt-0.5 text-[9.5px] text-stone-400">{p?.token ? 'Pedina' : c?.typeLine.split(' — ')[0]}</div>}
           <div className="mt-auto flex flex-wrap gap-0.5 px-1">
@@ -102,7 +104,8 @@ export function CardTile({ p, name, size, onClick, selected, images, badge, dim 
       {p?.p1 ? <span className="absolute left-1 top-1/2 rounded-full bg-emerald-500 px-1 text-[10px] font-bold text-white">+{p.p1}</span> : null}
       {p?.cmd && <span className="absolute right-1 top-1.5 grid h-4 w-4 place-items-center rounded-full bg-[#C89B3C] text-[#0D0F12]"><Crown className="h-2.5 w-2.5" /></span>}
       {sick && <Moon className="absolute left-1 bottom-1 h-3 w-3 text-violet-300" />}
-      {c && c.sim > 0 && !p?.token && <span className={`absolute right-1 top-1 h-1.5 w-1.5 rounded-full ${c.sim === 1 ? 'bg-amber-300' : 'bg-stone-500'}`} />}
+      {!!p?.loy && <span className="absolute bottom-1 right-1 rounded-sm bg-[#0D0F12] px-1 text-[12px] font-bold text-stone-100 ring-1 ring-[#C89B3C]/60">{p.loy}</span>}
+      {c && c.sim > 0 && !scripted(c.name) && !p?.token && <span className={`absolute right-1 top-1 h-1.5 w-1.5 rounded-full ${c.sim === 1 ? 'bg-amber-300' : 'bg-stone-500'}`} />}
       {badge}
     </button>
   )
@@ -430,7 +433,7 @@ function TableApp() {
   }
   /* bots (host only) */
   useEffect(() => {
-    if (!t || !t.started || paused || winner(t) !== null || !isHost()) return
+    if (!t || !t.started || t.ask || paused || winner(t) !== null || !isHost()) return
     const who = thinker(t)
     if (who >= 0) {   // master bot: search first, then play the chosen move
       let off = false
@@ -539,7 +542,7 @@ function TableApp() {
     // blocking: select own creature, then click an attacker
     if (t.phase === 'combat' && t.declared && selPerm && selPerm.i === view && ctl(view) && f.p.atk === view && isCreature(selPerm.p)) {
       if (canBlock(selPerm.p, f.p)) { act(`Blocca ${pname(f.p)}`, false, x => { findPerm(x, selPerm.p.uid)!.p.blk = uid }); setSel(null) }
-      else setToast(`${pname(selPerm.p)} non può bloccare ${pname(f.p)} (volare)`)
+      else setToast(`${pname(selPerm.p)} non può bloccare ${pname(f.p)}`)
       return
     }
     if (i === view && ctl(view) && isLand(f.p) && !(sel?.kind === 'perm' && sel.uid === uid)) {
@@ -553,10 +556,12 @@ function TableApp() {
   }
   const cast = (free: boolean) => {
     if (sel?.kind !== 'hand') return
-    const nm = me.hand[sel.idx]
+    const nm = me.hand[sel.idx], cd = card(nm)
+    const main = t.active === view && (t.phase === 'main1' || t.phase === 'main2')
+    if (!free && cd && !main && cd.type !== 'instant' && !cd.kw?.includes('flash')) { setToast(`${nm} si gioca solo nella tua fase principale (non ha lampo)`); return }
     let res: { ok: boolean; countered?: string } = { ok: false }
     act(free ? `Metti in campo ${nm}` : `Lancia ${nm}`, false, x => { res = castFromHand(x, view, sel.idx, free) })
-    setTimeout(() => { if (!res.ok) setToast(`Mana insufficiente per ${nm}: usa "Senza pagare" se l'hai pagato in altro modo`); else if (res.countered) setToast(`${res.countered} ha neutralizzato ${nm}`) }, 0)
+    setTimeout(() => { if (!res.ok) setToast(`Non puoi lanciare ${nm}: mana insufficiente o nessun bersaglio`); else if (res.countered) setToast(`${res.countered} ha neutralizzato ${nm}`) }, 0)
     setSel(null)
   }
   const handTo = (to: 'gy' | 'ex' | 'bottom' | 'top') => {
@@ -569,7 +574,7 @@ function TableApp() {
 
   /* ---- phase controls ---- */
   const humanTurn = t.seats[t.active].kind === 'human'
-  const canAdvance = t.started && humanTurn && ctl(t.active) && W === null && !(t.phase === 'combat' && t.declared)
+  const canAdvance = t.started && humanTurn && ctl(t.active) && W === null && !t.ask && !(t.phase === 'combat' && t.declared)
   const attackers = t.seats[t.active].bf.filter(p => p.atk !== undefined)
   const waitingBlock = t.phase === 'combat' && t.declared ? t.seats.map((s, i) => i).filter(i => !t.seats[i].ready && attackers.some(a => a.atk === i)) : []
   const advance = () => act(`Fase: ${PH_IT[t.phase]} → successiva`, PH[PH.indexOf(t.phase) + 1] === 'draw' || t.phase === 'end', x => nextPhase(x))
@@ -577,7 +582,7 @@ function TableApp() {
   const bottomCount = Math.max(0, me.mull - 1)
   const endTurn = () => act('Fine turno', true, x => {
     const a = x.active; let g = 0
-    while (x.active === a && g++ < 12) { if (x.phase === 'combat' && x.declared) resolveCombat(x); nextPhase(x) }
+    while (x.active === a && !x.ask && g++ < 12) { if (x.phase === 'combat' && x.declared) resolveCombat(x); nextPhase(x) }
   })
   const opp = opps.includes(oppSel) ? oppSel : opps[0]
   const lifeBars = t.seats.map((s, i) => ({ s, i })).filter(z => z.s.kind !== 'off')
@@ -651,10 +656,10 @@ function TableApp() {
             {(waitingBlock.length > 0 || (t.phase === 'combat' && !t.declared && humanTurn && ctl(t.active)) || t.undo || (!humanTurn && t.started)) && (
               <div className="flex w-full flex-wrap items-center gap-2 border-t border-white/5 pt-2 text-[13px]">
                 {t.phase === 'combat' && !t.declared && humanTurn && ctl(t.active) && <><span className="text-stone-400">Tocca una tua creatura e scegli chi attacca.</span>
-                  <button type="button" className={btnLine + ' h-8'} onClick={() => act('Dichiara attacco', false, x => declareAttack(x))}><Swords className="h-4 w-4" />Dichiara attacco ({attackers.length})</button></>}
+                  <button type="button" className={btnLine + ' h-8'} disabled={!!t.ask} onClick={() => act('Dichiara attacco', false, x => declareAttack(x))}><Swords className="h-4 w-4" />Dichiara attacco ({attackers.length})</button></>}
                 {waitingBlock.length > 0 && <span className="text-sky-200">Bloccanti: {waitingBlock.map(i => t.seats[i].name).join(', ')}. Tocca una tua creatura stappata, poi l'attaccante.</span>}
                 {waitingBlock.filter(i => ctl(i)).map(i => <button key={i} type="button" className={btnLine + ' h-8'} onClick={() => act(`${t.seats[i].name}: blocchi pronti`, false, x => { x.seats[i].ready = true })}><Shield className="h-4 w-4" />Blocchi pronti</button>)}
-                {t.phase === 'combat' && t.declared && humanTurn && ctl(t.active) && <button type="button" className={btnGold + ' h-8'} disabled={waitingBlock.length > 0} onClick={() => act('Risolvi combattimento', false, x => resolveCombat(x))}><Sparkles className="h-4 w-4" />Risolvi danni</button>}
+                {t.phase === 'combat' && t.declared && humanTurn && ctl(t.active) && <button type="button" className={btnGold + ' h-8'} disabled={waitingBlock.length > 0 || !!t.ask} onClick={() => act('Risolvi combattimento', false, x => resolveCombat(x))}><Sparkles className="h-4 w-4" />Risolvi danni</button>}
                 {!humanTurn && t.started && W === null && <>
                   <span className="text-stone-400">{t.seats[t.active].name} sta giocando…</span>
                   <button type="button" className={btnGhost + ' h-8'} onClick={() => setPaused(p => !p)}>{paused ? <Play className="h-4 w-4" /> : <Pause className="h-4 w-4" />}{paused ? 'Riprendi' : 'Pausa'}</button>
@@ -699,6 +704,9 @@ function TableApp() {
               </div>
             </div>
 
+            {/* activated abilities available now */}
+            {youCtl && t.started && W === null && (() => { const ab = abilities(t, view); return ab.length > 0 && <div className="flex flex-wrap gap-1.5 px-2 py-1">{ab.map(a => <button key={a.k} type="button" className={btnLine + ' h-auto min-h-8 py-1 text-left text-[12.5px]'} onClick={() => act(a.l, true, x => { activate(x, view, a.k) })}><Sparkles className="h-3.5 w-3.5 shrink-0" />{a.l}</button>)}</div> })()}
+
             {/* selection actions */}
             {youCtl && (selPerm || selHand) && (
               <div className="flex flex-wrap items-center gap-1.5 rounded-md border border-[#C89B3C]/30 bg-[#0D0F12]/80 px-2 py-1.5">
@@ -717,7 +725,7 @@ function TableApp() {
                     <button type="button" className={btnGhost + ' h-8'} onClick={() => permDo('+1/+1', p => { p.p1++ })}>+1/+1</button>
                     <button type="button" className={btnGhost + ' h-8'} onClick={() => permDo('−1/−1', p => { p.p1-- })}>−1/−1</button>
                   </>}
-                  {t.phase === 'combat' && !t.declared && t.active === view && isCreature(selPerm.p) && !selPerm.p.tapped && (!selPerm.p.sick || has(selPerm.p, 'haste')) && <>
+                  {t.phase === 'combat' && !t.declared && t.active === view && isCreature(selPerm.p) && !selPerm.p.tapped && (!selPerm.p.sick || has(selPerm.p, 'haste')) && !has(selPerm.p, 'defender') && <>
                     <span className="ml-1 text-[12px] text-stone-500">Attacca</span>
                     {opps.filter(o => !t.seats[o].lost).map(o => <button key={o} type="button" className={`${btn} h-8 border text-[12.5px] ${selPerm.p.atk === o ? 'border-red-500 bg-red-600/20 text-red-100' : 'border-white/10 text-stone-300'}`} onClick={() => permDo(`Attacca ${t.seats[o].name}`, p => { p.atk = p.atk === o ? undefined : o })}>{t.seats[o].name}</button>)}
                   </>}
@@ -753,13 +761,22 @@ function TableApp() {
             <div className="ml-auto flex items-center gap-2">
               <button type="button" className="grid h-10 w-10 place-items-center rounded-md border border-white/10 text-stone-300 hover:bg-white/5 disabled:opacity-30" disabled={!canUndo} onClick={undo} title="Annulla ultima azione (Ctrl+Z)" aria-label="Annulla ultima azione"><Undo2 className="h-4 w-4" /></button>
               {canAdvance && t.phase !== 'end' && <button type="button" className={btnLine + ' h-10'} onClick={advance}><SkipForward className="h-4 w-4" />{PH_IT[PH[PH.indexOf(t.phase) + 1]]}</button>}
-              <button type="button" className={btnGold + ' h-10 px-4 text-[15px]'} disabled={!(t.started && humanTurn && ctl(t.active) && W === null && !(t.phase === 'combat' && t.declared && waitingBlock.length))} onClick={endTurn}>Fine turno<ChevronRight className="h-4 w-4" /></button>
+              <button type="button" className={btnGold + ' h-10 px-4 text-[15px]'} disabled={!(t.started && humanTurn && ctl(t.active) && W === null && !(t.phase === 'combat' && t.declared && waitingBlock.length) && !t.ask)} onClick={endTurn}>Fine turno<ChevronRight className="h-4 w-4" /></button>
             </div>
           </div>
         </main>
 
         {logOpen && <LogPanel t={t} />}
       </div>
+
+      {/* a choice owed to a card effect */}
+      {t.ask && ctl(t.ask.i) && <div className="fixed inset-0 z-50 grid place-items-center bg-black/60 p-4"><div className={`${panel} flex max-h-[80vh] w-full max-w-md flex-col gap-2 !bg-[#181B20] p-4`}>
+        <p className="font-display text-[17px] font-bold text-stone-50">{t.ask.text}</p>
+        <p className="text-[12.5px] text-stone-400">{t.seats[t.ask.i].name}{(() => { const n = t.ask.fx.c && findCard(t.ask.fx.c) ? t.ask.fx.c : t.ask.fx.u !== undefined ? findPerm(t, t.ask.fx.u)?.p.name : ''; return n ? ` · ${n}` : '' })()}</p>
+        <div className="flex flex-col gap-1.5 overflow-y-auto">{t.ask.opts.map(o => <button key={o.k} type="button" className={btnLine + ' h-auto min-h-10 justify-start py-2 text-left'} onClick={() => act(o.l, true, x => answer(x, o.k))}>{o.l}</button>)}</div>
+        {t.ask.may && <button type="button" className={btnGhost + ' h-10 justify-center'} onClick={() => act('Nessuna scelta', true, x => answer(x, null))}>No, grazie</button>}
+      </div></div>}
+      {t.ask && !ctl(t.ask.i) && <div className="fixed inset-x-0 bottom-20 z-30 mx-auto w-fit rounded-md border border-[#C89B3C]/40 bg-[#181B20] px-4 py-2 text-[13px]">In attesa della scelta di {t.seats[t.ask.i].name}.</div>}
 
       {/* mulligan overlay */}
       {!t.started && youCtl && !me.ready && (
