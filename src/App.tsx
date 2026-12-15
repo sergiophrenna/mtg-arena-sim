@@ -6,13 +6,15 @@ import {
 } from 'lucide-react'
 import { PlayPage, DecksPage, Builder, buildStarters, type StartSeat } from './pages'
 import { DeckView } from './deckview'
+import { thinker, apply as applyAct } from './search'
+import { think } from './think'
 import { type Deck, listDecks, saveDeck, deleteDeck, newId } from './decks'
 import {
   type CardDef, type Color, COLORS, type KW, KWS, KW_IT, SIM_IT, cmc, findCard, searchCards, loadDB, DB_META, fetchCardOnline, ARCHETYPES,
 } from './cards'
 import {
   type Table, type Seat, type Perm, type SeatCfg, type Fmt, type BotProfile, FMT, PH, PH_IT, BOT_IT, newTable, keepHand, mulligan, draw,
-  castFromHand, castCommander, createToken, nextPhase, declareAttack, resolveCombat, leave, findPerm, checkLoss, botStep, canBlock,
+  castFromHand, castCommander, createToken, nextPhase, declareAttack, resolveCombat, leave, findPerm, checkLoss, botStep, aiBlock, canBlock,
   avail, cmdCost, def, isCreature, isLand, pw, tg, kws, has, pname, card, log, winner, cmdLegalIssues, genDeck,
 } from './table'
 
@@ -429,6 +431,21 @@ function TableApp() {
   /* bots (host only) */
   useEffect(() => {
     if (!t || !t.started || paused || winner(t) !== null || !isHost()) return
+    const who = thinker(t)
+    if (who >= 0) {   // master bot: search first, then play the chosen move
+      let off = false
+      const pace = new Promise(r => setTimeout(r, speed))
+      ;(async () => {
+        const a = await think(t, who, 900).catch(() => null)
+        await pace
+        const cur = tRef.current; if (off || !cur || cur.v !== t.v || cur.by !== t.by) return
+        const x: Table = structuredClone(cur)
+        if (!a || !applyAct(x, who, a)) { if (x.active === who) botStep(x); else { aiBlock(x, who); x.seats[who].ready = true } }
+        x.v = cur.v + 1; x.by = ME; if (x.active === who) x.last = null
+        publish(x)
+      })()
+      return () => { off = true }
+    }
     const s = t.seats[t.active]; if (s.kind !== 'bot') return
     const id = setTimeout(() => {
       const cur = tRef.current; if (!cur) return

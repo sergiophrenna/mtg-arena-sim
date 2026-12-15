@@ -63,7 +63,11 @@ export let CARDS: CardDef[] = []
 export let DB_META = { fetched: '', count: 0 }
 const byKey = new Map<string, CardDef>()
 const norm = (s: string) => s.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[’`]/g, "'").trim()
-export const findCard = (name: string) => byKey.get(norm(name)) || byKey.get(norm(name.split(' // ')[0])) || byKey.get(norm(name.split('/')[0]))
+const exact = new Map<string, CardDef>()   // raw name -> card: skips the accent folding, which dominates simulated games
+const lookup = (name: string) => byKey.get(norm(name)) || byKey.get(norm(name.split(' // ')[0])) || byKey.get(norm(name.split('/')[0]))
+export const findCard = (name: string) => { let c = exact.get(name); if (!c) { c = lookup(name); if (c) exact.set(name, c) } return c }
+/** Make cards available without the whole database (used by the bot's worker). */
+export function registerCards(cs: CardDef[]) { for (const c of cs) { byKey.set(norm(c.name), c); exact.set(c.name, c) } }
 export const cardById = findCard
 
 function fromRow(r: Row): CardDef {

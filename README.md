@@ -5,9 +5,17 @@ Simulatore di partite in stile Magic: The Gathering per testare i mazzi giocando
 - `index.html`: l'app completa in un solo file, si apre direttamente nel browser.
 - `cards.js`: database di tutte le carte di Magic (33.451, da Scryfall, 13/12/2026), da tenere accanto a `index.html`.
 - `data/build_db.py`: rigenera `cards.js` da un export Scryfall.
-- `src/`: sorgenti React + TypeScript (`engine.ts` regole e bot, `cards.ts` carte e archetipi, `App.tsx` interfaccia).
+- `src/`: sorgenti React + TypeScript (`table.ts` tavolo e bot a regole, `search.ts` Bot maestro, `cards.ts` carte e archetipi, `App.tsx` interfaccia).
 
 Funzioni: partite contro il bot con mulligan London, fasi saltate quando non c'è niente da decidere, profili del bot (aggressivo, bilanciato, difensivo), formato Commander (zona di comando, tassa, 21 danni da comandante), registro delle partite per matchup, simulazioni bot contro bot con statistiche per carta.
+
+## Bot maestro
+
+A ogni decisione (terra, magia, rimozione, attacco, blocco) immagina centinaia di seguiti della partita. Ogni volta assegna agli avversari mani plausibili, ricavate dal comandante e dalle carte già viste, fa giocare tutti con le regole del Bot esperto per un giro di tavolo e valuta la posizione. Ci mette al massimo 0,9 secondi a mossa, in un thread separato. Mani e grimori altrui vengono tolti prima della ricerca.
+
+Limite: conosce solo ciò che il tavolo automatizza (corpi, parole chiave, mana, danni, rimozioni, pescate). Il testo delle altre carte lo valuta in base al costo di mana.
+
+Controlli su posizioni costruite: `npm run test:bot`. Lo schema di ricerca viene da un progetto MIT, vedi `THIRD_PARTY.md`.
 
 Simboli di mana: font Mana di Andrew Gioia (SIL OFL 1.1). Progetto non ufficiale, non affiliato a Wizards of the Coast.
 

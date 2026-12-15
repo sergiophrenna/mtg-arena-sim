@@ -10,8 +10,8 @@ export const FMT: Record<Fmt, { name: string; life: number; cmd: number }> = {
 export type PhaseT = 'untap' | 'upkeep' | 'draw' | 'main1' | 'combat' | 'main2' | 'end'
 export const PH: PhaseT[] = ['untap', 'upkeep', 'draw', 'main1', 'combat', 'main2', 'end']
 export const PH_IT: Record<PhaseT, string> = { untap: 'Stappo', upkeep: 'Mantenimento', draw: 'Acquisizione', main1: 'Principale 1', combat: 'Combattimento', main2: 'Principale 2', end: 'Finale' }
-export type BotProfile = 'goldfish' | 'easy' | 'medium' | 'hard'
-export const BOT_IT: Record<BotProfile, string> = { goldfish: 'Goldfish', easy: 'Bot facile', medium: 'Bot intermedio', hard: 'Bot esperto' }
+export type BotProfile = 'goldfish' | 'easy' | 'medium' | 'hard' | 'master'
+export const BOT_IT: Record<BotProfile, string> = { goldfish: 'Goldfish', easy: 'Bot facile', medium: 'Bot intermedio', hard: 'Bot esperto', master: 'Bot maestro' }
 
 export interface Perm {
   uid: number; name: string; tapped: boolean; sick: boolean; p1: number; dmg: number
@@ -38,7 +38,10 @@ export interface SeatCfg { name: string; kind: 'human' | 'bot' | 'off'; profile:
 export const card = (n: string): CardDef | undefined => findCard(n)
 const rand = (t: Table) => { const a = (t.rs = (t.rs + 0x6d2b79f5) | 0); let x = Math.imul(a ^ (a >>> 15), 1 | a); x = (x + Math.imul(x ^ (x >>> 7), 61 | x)) ^ x; return ((x ^ (x >>> 14)) >>> 0) / 4294967296 }
 function shuffle<T>(t: Table, a: T[]) { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(rand(t) * (i + 1));[a[i], a[j]] = [a[j], a[i]] } return a }
-export function log(t: Table, s: number | null, k: LogE['k'], m: string) { t.log.push({ t: t.turn, s, k, m }); if (t.log.length > 600) t.log.splice(0, t.log.length - 600) }
+let quiet = false
+/** Silence the log while the bot plays out imagined games. */
+export const setQuiet = (q: boolean) => { quiet = q }
+export function log(t: Table, s: number | null, k: LogE['k'], m: string) { if (quiet) return; t.log.push({ t: t.turn, s, k, m }); if (t.log.length > 600) t.log.splice(0, t.log.length - 600) }
 
 /* ---------- perm helpers ---------- */
 export const def = (p: Perm) => p.token ? undefined : card(p.name)
@@ -238,7 +241,10 @@ export function declareAttack(t: Table) {
   const by = new Map<number, Perm[]>()
   for (const p of atk) by.set(p.atk!, [...(by.get(p.atk!) || []), p])
   for (const [d, ps] of by) log(t, t.active, 'combat', `${s.name} attacca ${t.seats[d].name} con ${ps.map(p => `${pname(p)} ${pw(p)}/${tg(p)}`).join(', ')}.`)
-  for (const d of by.keys()) if (t.seats[d].kind === 'bot') { aiBlock(t, d); t.seats[d].ready = true }
+  for (const d of by.keys()) if (t.seats[d].kind === 'bot') {
+    if (t.seats[d].profile === 'master') t.seats[d].ready = false   // decides its blocks by search (search.ts)
+    else { aiBlock(t, d); t.seats[d].ready = true }
+  }
 }
 export function resolveCombat(t: Table) {
   const A = t.seats[t.active]
@@ -294,15 +300,16 @@ function damageStep(t: Table, first: boolean) {
 }
 
 /* ---------- bots ----------
-   Three levels. No bot ever reads another player's hand or library: decisions use only public information
+   Levels: easy, medium, hard play by the rules below; master (search.ts) searches and uses hard as its model of everyone. No bot ever reads another player's hand or library: decisions use only public information
    (battlefields, life, graveyards, commander damage, spells as they are cast) and the bot's own cards. */
-type Plan = 'aggro' | 'midrange' | 'control' | 'ramp' | 'tokens'
+export type Plan = 'aggro' | 'midrange' | 'control' | 'ramp' | 'tokens'
 export const PLAN_IT: Record<Plan, string> = { aggro: 'aggressivo', midrange: 'midrange', control: 'controllo', ramp: 'rampa', tokens: 'pedine' }
-const isRemoval = (c?: CardDef) => !!c && ((c.effect?.kind === 'destroy') || (c.effect?.kind === 'damage' && c.effect.target !== 'opp' && c.effect.target !== 'own'))
-const isCounter = (c?: CardDef) => !!c && /Counter target (?:\w+ )?spell/i.test(c.oracle)
-const isRamp = (c?: CardDef) => !!c && c.type !== 'land' && (!!c.produces?.length || /search your library for (?:a|up to two|two) basic land/i.test(c.oracle))
-const isDraw = (c?: CardDef) => !!c && (c.effect?.kind === 'draw' || /draw (?:two|three|four|\d+) cards/i.test(c.oracle))
-const isTokens = (c?: CardDef) => !!c && /create (?:a|an|two|three|four|X|\d+) [^.]*tokens?/i.test(c.oracle)
+export const isRemoval = (c?: CardDef) => !!c && ((c.effect?.kind === 'destroy') || (c.effect?.kind === 'damage' && c.effect.target !== 'opp' && c.effect.target !== 'own'))
+const memo = (f: (c: CardDef) => boolean) => { const m = new WeakMap<CardDef, boolean>(); return (c?: CardDef) => { if (!c) return false; let r = m.get(c); if (r === undefined) m.set(c, r = f(c)); return r } }
+export const isCounter = memo(c => /Counter target (?:\w+ )?spell/i.test(c.oracle))
+export const isRamp = memo(c => c.type !== 'land' && (!!c.produces?.length || /search your library for (?:a|up to two|two) basic land/i.test(c.oracle)))
+export const isDraw = memo(c => c.effect?.kind === 'draw' || /draw (?:two|three|four|\d+) cards/i.test(c.oracle))
+export const isTokens = memo(c => /create (?:a|an|two|three|four|X|\d+) [^.]*tokens?/i.test(c.oracle))
 /** Strategy read from the bot's own decklist (all its cards, never the opponents'). */
 export function deckPlan(s: Seat): Plan {
   const names = [...s.lib, ...s.hand, ...s.gy, ...s.ex, ...s.bf.map(p => p.name), ...s.cmds.map(c => c.name)]
@@ -316,21 +323,21 @@ export function deckPlan(s: Seat): Plan {
   if (avg <= 2.7 && share(c => c.type === 'creature') >= 0.45) return 'aggro'
   return 'midrange'
 }
-const planOf = (t: Table, i: number) => { const s = t.seats[i] as Seat & { plan?: Plan }; return (s.plan ||= deckPlan(s)) }
+export const planOf = (t: Table, i: number) => { const s = t.seats[i] as Seat & { plan?: Plan }; return (s.plan ||= deckPlan(s)) }
 
-const value = (p: Perm) => pw(p) + tg(p) + kws(p).length * 1.5 + (p.cmd ? 4 : 0) + (has(p, 'flying') ? 1 : 0)
-const fight = (a: Perm, b: Perm) => {
+export const value = (p: Perm) => pw(p) + tg(p) + kws(p).length * 1.5 + (p.cmd ? 4 : 0) + (has(p, 'flying') ? 1 : 0)
+export const fight = (a: Perm, b: Perm) => {
   const hit = (x: Perm, y: Perm, n: number) => n > 0 && (has(x, 'deathtouch') || n >= tg(y) - y.dmg)
   if (fs(a) && !fs(b) && hit(a, b, pw(a))) return { aDies: false, bDies: true }
   if (fs(b) && !fs(a) && hit(b, a, pw(b))) return { aDies: true, bDies: false }
   return { aDies: hit(b, a, pw(b) * (has(b, 'double') ? 2 : 1)), bDies: hit(a, b, pw(a) * (has(a, 'double') ? 2 : 1)) }
 }
-const opponents = (t: Table, i: number) => t.seats.map((_, k) => k).filter(k => k !== i && !t.seats[k].lost && t.seats[k].kind !== 'off')
-const creatures = (s: Seat) => s.bf.filter(isCreature)
-const power = (ps: Perm[]) => ps.reduce((a, p) => a + pw(p) * (has(p, 'double') ? 2 : 1), 0)
+export const opponents = (t: Table, i: number) => t.seats.map((_, k) => k).filter(k => k !== i && !t.seats[k].lost && t.seats[k].kind !== 'off')
+export const creatures = (s: Seat) => s.bf.filter(isCreature)
+export const power = (ps: Perm[]) => ps.reduce((a, p) => a + pw(p) * (has(p, 'double') ? 2 : 1), 0)
 /** Public threat of a seat: its board, its commander, how close it is to killing someone. */
-const threat = (t: Table, k: number) => { const s = t.seats[k]; return power(creatures(s)) + s.bf.filter(p => p.cmd).length * 4 + s.bf.length * 0.3 }
-const level = (s: Seat) => s.profile
+export const threat = (t: Table, k: number) => { const s = t.seats[k]; return power(creatures(s)) + s.bf.filter(p => p.cmd).length * 4 + s.bf.length * 0.3 }
+const level = (s: Seat) => s.profile === 'master' ? 'hard' : s.profile
 
 /** Hard bots may counter a spell an opponent casts (a public event). Easy and medium never do. */
 function botCounter(t: Table, caster: number, c: CardDef): string | null {
@@ -423,7 +430,7 @@ function aiCast(t: Table, i: number, phase: 'main1' | 'main2') {
   }
 }
 
-function aiAttack(t: Table, i: number) {
+export function aiAttack(t: Table, i: number) {
   const s = t.seats[i], lv = level(s), plan = planOf(t, i), opps = opponents(t, i); if (!opps.length) return
   const cands = creatures(s).filter(p => !p.tapped && (!p.sick || has(p, 'haste')) && pw(p) > 0 && !(def(p)?.produces && pw(p) <= 1))
   if (!cands.length) return
