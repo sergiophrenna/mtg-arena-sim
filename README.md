@@ -13,12 +13,16 @@ Funzioni: partite contro il bot con mulligan London, fasi saltate quando non c'�
 
 Goldfish (gioca solo le terre), facile e intermedio (regole semplici), esperto (`search.ts`). A ogni decisione l'esperto immagina centinaia di seguiti della partita con mani avversarie plausibili, ricavate dal comandante e dalle carte già viste, e sceglie la mossa che regge meglio. Ci mette al massimo 0,9 secondi, in un thread separato. Mani e grimori altrui vengono tolti prima della ricerca. Lo schema di ricerca viene da un progetto MIT, vedi `THIRD_PARTY.md`.
 
-## Effetti delle carte
+## Partita
 
-- Parole chiave, per tutte le carte: lette dal testo in `cards.ts`, applicate in `table.ts`.
-- Magie semplici (distruggi, danni, pesca, vita, potenziamento) e terre che entrano tappate: automatiche per tutte le carte.
-- Testo completo: carte con una voce in `SCRIPTS` (`effects.ts`). Per ora i comandanti dei precostruiti e il mazzo vampiri di Edgar Markov.
-- Non c'è la pila: gli inneschi si risolvono nell'ordine in cui avvengono e non si può rispondere. Convocazione e follia non sono automatiche.
+Barra spaziatrice: il pulsante principale (fine turno, attacca, non bloccare, passa). Invio: fase successiva. Mantenimento e pescata scorrono da soli. Il bot gioca una mossa alla volta; il cursore in alto ne regola la velocità. Per leggere una carta: puntatore fermo sopra, o dito premuto.
+
+## Pila ed effetti
+
+- Magie, inneschi e abilità passano dalla pila (`t.stack`, `effects.ts`). Il gioco si ferma solo se hai un istantaneo o una carta con lampo da giocare in risposta.
+- `compile.ts` legge il testo inglese e traduce le formule ricorrenti in effetti. Una riga che non capisce per intero resta ai giocatori (pallino sulla carta).
+- `SCRIPTS` in `effects.ts`: carte scritte a mano, cioè i comandanti dei precostruiti e il mazzo vampiri di Edgar Markov.
+- Semplificazioni: i bersagli di inneschi e abilità si scelgono alla risoluzione; sacrifici e scarti richiesti come costo avvengono alla risoluzione; niente convocazione, follia, flashback e costi X.
 
 Controlli: `npm run test:effects` e `npm run test:bot`.
 

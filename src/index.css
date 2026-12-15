@@ -39,5 +39,22 @@
   .font-card { font-family: 'Beleren', 'Beleren2016', 'Beleren2016 Bold', 'Beleren Bold', 'Alegreya', 'Cinzel', Georgia, serif; letter-spacing: .01em; }
   .font-rules { font-family: 'Open Sans', 'Roboto', sans-serif; }
 }
+/* table animations */
+@keyframes wb-draw { from { opacity: 0; transform: translate(160px, -60px) rotate(14deg) scale(.8) } }
+@keyframes wb-enter { from { opacity: 0; transform: translateY(-14px) scale(1.25); filter: brightness(2) } }
+@keyframes wb-spot { from { opacity: 0; transform: scale(.82) translateY(24px) } }
+@keyframes wb-dim { from { opacity: 0 } }
+@keyframes wb-glow { 50% { box-shadow: 0 0 60px 12px rgb(200 155 60 / .6) } }
+@keyframes wb-life { 25% { transform: scale(1.45); color: #f2d28a } }
+@keyframes wb-turn { 0% { opacity: 0; transform: translateX(-60px) } 18%, 72% { opacity: 1; transform: none } 100% { opacity: 0; transform: translateX(60px) } }
+.wb-draw { animation: wb-draw .45s cubic-bezier(.2, .8, .3, 1) backwards }
+.wb-enter { animation: wb-enter .4s ease-out backwards }
+.wb-attack { translate: 0 -10px; box-shadow: 0 0 0 2px #dc2626, 0 10px 24px rgb(220 38 38 / .35) }
+.wb-spot { animation: wb-spot .28s cubic-bezier(.2, .9, .3, 1.15) backwards }
+.wb-dim { animation: wb-dim .2s ease-out backwards }
+.wb-glow { box-shadow: 0 0 36px 6px rgb(200 155 60 / .45); animation: wb-glow 1.3s ease-in-out infinite }
+.wb-life { display: inline-block; animation: wb-life .45s ease-out }
+.wb-turn { opacity: 0; animation: wb-turn 1.25s ease-in-out backwards }
+.wb-read { animation: wb-dim .12s ease-out backwards }
 .no-scrollbar::-webkit-scrollbar { display: none }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important } }

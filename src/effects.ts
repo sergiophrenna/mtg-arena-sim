@@ -1,17 +1,20 @@
-/* Card effects. Triggers and spells push small serializable jobs (Fx) on t.q; flush() resolves them in order.
+/* Card effects and the stack. Spells, triggers and abilities become items on t.stack; when everyone has passed the top
+   one resolves: its small serializable jobs (Fx) go to t.q and flush() runs them in order. On the table being played
+   (t.live) the stack advances one step per tick(), so that the interface can show it; imagined games run it through.
    A job that needs a decision asks the human who owes it (t.ask) or picks the best-scored option for a bot.
    SCRIPTS covers the preconstructed decks' commanders and the Edgar Markov vampire deck; every other simple spell
-   (destroy, damage, draw, life, pump) goes through spellOps. Triggers resolve in the order they happen: no stack. */
+   (destroy, damage, draw, life, pump) goes through spellOps. */
 import { type CardDef, type KW, cmc, parseCost } from './cards'
+import { type Plan, type PAct, type Job, compile } from './compile'
 import {
   type Table, type Perm, type PhaseT, card, def, isCreature, isLand, pw, tg, has, pname, newPerm, findPerm, leave, killAll, draw, log, pay, canPay, createToken,
-  checkLoss, opponents, creatures, value, legalTarget, shuffle, manaTotal, castFromHand, resolveSpell,
+  checkLoss, isRemoval, opponents, creatures, value, legalTarget, shuffle, manaTotal, castFromHand, isCounter, worthCounter,
 } from './table'
 
-type Mode = { k: 'destroy' | 'exile' | 'dmg' | 'shrink' | 'face'; f?: string; n?: number }
+type Mode = { k: 'destroy' | 'exile' | 'dmg' | 'shrink' | 'face' | 'bounce' | 'tap' | 'untap'; f?: string; n?: number }
 type Rean = { f?: string; any?: boolean; atk?: number; plus?: number; aura?: number; exi?: boolean; nl?: boolean; sub?: string }
 /** op: key of OPS; i: controller; u: source permanent; by: seat that chooses, if not the controller */
-export interface Fx { op: string; i: number; n?: number; g?: number; u?: number; by?: number; c?: string; may?: boolean; one?: boolean; pick?: string; s?: number; m?: Mode[]; r?: Rean; x?: string; left?: string[]; then?: Fx; e?: [number, number]; kw?: KW[] }
+export interface Fx { op: string; i: number; n?: number; g?: number; u?: number; by?: number; c?: string; may?: boolean; one?: boolean; pick?: string; s?: number; m?: Mode[]; r?: Rean; x?: string; left?: string[]; then?: Fx; e?: [number, number]; kw?: KW[]; side?: 'own' | 'opp'; tok?: { name: string; p: number; t: number; kw: KW[]; art?: boolean }; modes?: { l: string; fx: Fx[] }[]; more?: boolean }
 interface Opt { k: string; l: string; s: number }
 interface Op { text?: string; opts?: (t: Table, f: Fx) => Opt[]; run: (t: Table, f: Fx, k: string) => void }
 interface Act { l: string; cost?: string; tap?: boolean; sorc?: boolean; ok?: (t: Table, p: Perm, i: number) => boolean; run: (t: Table, p: Perm, i: number) => void; ai?: (t: Table, p: Perm, i: number) => number }
@@ -26,7 +29,19 @@ interface Script {
 }
 
 /* ---------- helpers ---------- */
-const Q = (t: Table, i: number, op: string, x: Partial<Fx> = {}) => { (t.q ||= []).push({ op, i, ...x }) }
+let sink: Fx[] | null = null   // collects the jobs of a trigger or spell; null: they belong to what is resolving now
+const Q = (t: Table, i: number, op: string, x: Partial<Fx> = {}) => { (sink || (t.q ||= [])).push({ op, i, ...x }) }
+/** The jobs f queues, without running them. */
+function collect(f: () => void) { const was = sink, box: Fx[] = []; sink = box; try { f() } finally { sink = was } return box }
+export interface Item { id: number; i: number; kind: 'spell' | 'trig' | 'abil'; name: string; label?: string; fx: Fx[]; n: number; ok: number[]; cmd?: number; u?: number }
+/** Run a trigger's script; whatever it queues waits to go on the stack. */
+function fire(t: Table, p: Perm | string, i: number, f: (() => void) | undefined) {
+  if (!f) return
+  const fx = collect(f); if (!fx.length) return
+  const name = typeof p === 'string' ? p : pname(p), key = JSON.stringify(fx), last = t.tr?.at(-1)
+  if (last && last.name === name && last.i === i && JSON.stringify(last.fx) === key) last.n++
+  else (t.tr ||= []).push({ id: t.uid++, i, kind: 'trig', name, fx, n: 1, ok: [], u: typeof p === 'string' ? undefined : p.uid })
+}
 const stamp = (t: Table) => t.turn * 10 + t.active
 const typeOf = (p: Perm) => p.tf ? (p.tf.cr ? 'Creature Vampire' : 'Artifact') : (p.token ? (p.token.art ? 'Artifact ' : 'Creature ') + p.token.name : def(p)?.typeLine || '') + (p.sub ? ' ' + p.sub : '')
 const is = (p: Perm, f: string) => new RegExp(f).test(typeOf(p))
@@ -57,14 +72,14 @@ export function gain(t: Table, i: number, n: number, mute = false) {
   const s = t.seats[i]; if (n <= 0 || s.lost) return
   s.life += n; s.gl = (s.gl || 0) + n
   if (!mute) log(t, i, 'life', `${s.name} guadagna ${n} PV (${s.life}).`)
-  for (const p of s.bf) scriptOf(p)?.gain?.(t, p, i, n)
+  for (const p of s.bf) { const f = scriptOf(p)?.gain; if (f) fire(t, p, i, () => f(t, p, i, n)) }
 }
 export function lose(t: Table, i: number, n: number, mute = false) {
   const s = t.seats[i]; if (n <= 0 || s.lost) return
   if (t.active !== i) for (const p of t.seats[t.active].bf) if (p.name === 'Bloodletter of Aclazotz') n *= 2
   s.life -= n; s.ll = (s.ll || 0) + n
   if (!mute) log(t, i, 'life', `${s.name} perde ${n} PV (${s.life}).`)
-  t.seats.forEach((o, j) => { for (const p of o.bf) if (j === i) scriptOf(p)?.selfLose?.(t, p, j); else scriptOf(p)?.oppLose?.(t, p, j, n) })
+  t.seats.forEach((o, j) => { for (const p of o.bf) { const z = scriptOf(p), f = j === i ? z?.selfLose : z?.oppLose; if (f) fire(t, p, j, () => f(t, p, j, n)) } })
 }
 
 /* ---------- operations ---------- */
@@ -76,7 +91,40 @@ const libOpts = (t: Table, i: number, f: (c: CardDef) => boolean): Opt[] => {
   return [...new Set(s.lib)].map(n => card(n)).filter((c): c is CardDef => !!c && f(c)).map(c => ({ k: 'n' + c.name, l: c.name, s: c.type === 'land' ? (lands < 4 ? 6 : 1) : cmc(c) <= lands + 1 ? 2 + cmc(c) : 1 })).sort((a, b) => a.l.localeCompare(b.l))
 }
 const spare = (t: Table, i: number, n: string) => { const c = card(n); return !c ? 0 : c.type === 'land' ? (t.seats[i].bf.filter(isLand).length > 5 ? 5 : 1) : 4 - Math.abs(cmc(c) - 3) * 0.2 - (canPay(t.seats[i], c.cost) ? 1 : 0) }
+const sgn = (e: [number, number]) => e[0] || e[1] ? `prende ${e.map(x => (x < 0 ? '' : '+') + x).join('/')}` : "guadagna un'abilità"
+const some = (t: Table, f: Fx) => { const o = opponents(t, f.i).sort((a, b) => t.seats[a].life - t.seats[b].life); return f.x === 'all' ? [f.i, ...o] : f.x === 'one' ? o.slice(0, 1) : o }
 const OPS: Record<string, Op> = {
+  /* used by compiled card text */
+  tok: { run: (t, f) => createToken(t, f.i, f.tok!, f.n ?? 1, f.x === 'T' ? { tapped: true } : {}) },
+  ctr: { text: 'Scegli la creatura su cui mettere i segnalini', opts: (t, f) => permOpts(t, (p, o) => isCreature(p) && (!f.side || (f.side === 'own') === (o === f.i)) && !has(p, 'shroud') && !(o !== f.i && has(p, 'hexproof')), (p, o) => o !== f.i ? -5 : 1 + value(p) * 0.2), run: (t, f, k) => { const g = at(t, k); if (g) { plus(g.p, f.n); log(t, f.i, 'info', `${pname(g.p)}: ${f.n} segnalini +1/+1.`) } } },
+  ctrAll: { run: (t, f) => { for (const p of creatures(t.seats[f.i])) if (p.uid !== f.u && (!f.c || is(p, f.c))) plus(p, f.n) } },
+  self: { run: (t, f) => { const g = findPerm(t, f.u!); if (g) eot(g.p, f.e![0], f.e![1], f.kw) } },
+  bounceSelf: { run: (t, f) => { if (findPerm(t, f.u!)) leave(t, f.u!, 'hand') } },
+  untap: { run: (t, f) => { const g = findPerm(t, f.u!); if (g) g.p.tapped = false } },
+  buffAll: { run: (t, f) => t.seats.forEach((s, o) => { if (f.x === 'all' || (f.x === 'mine') === (o === f.i)) for (const p of creatures(s)) if (p.uid !== f.u) eot(p, f.e![0], f.e![1], f.kw) }) },
+  prolif: { run: (t, f) => { for (const q of t.seats[f.i].bf) { if (q.p1 > 0) q.p1++; if (q.loy) q.loy++ } for (const o of opponents(t, f.i)) if (t.seats[o].poison) t.seats[o].poison++ } },
+  mill: { run: (t, f) => { for (const o of f.x ? some(t, f) : [f.i]) { const s = t.seats[o]; s.gy.push(...s.lib.splice(0, f.n)); log(t, o, 'zone', `${s.name} macina ${f.n}.`) } } },
+  discOpp: { run: (t, f) => { for (const o of some(t, f)) for (let k = 0; k < Math.min(f.n!, t.seats[o].hand.length); k++) Q(t, o, 'discard') } },
+  edictAll: { run: (t, f) => { for (const o of some(t, f)) Q(t, o, 'edict') } },
+  sweep: { run: (t, f) => {
+    const ps = t.seats.flatMap(s => s.bf.filter(p => p.uid !== f.u && is(p, f.c || 'Creature')))
+    if (f.x === 'exile') hold(() => { for (const p of ps) leave(t, p.uid, 'ex') })
+    else { if (f.x === 'dmg') for (const p of ps) p.dmg += f.n!; killAll(t, ps.filter(p => !has(p, 'indestructible') && (f.x !== 'dmg' || p.dmg >= tg(p))).map(p => p.uid)) }
+  } },
+  maybe: { text: 'Vuoi usare questo effetto?', opts: (_t, f) => [{ k: 'y', l: describe({ fx: [f.then!], n: 1 } as Item) || 'Sì', s: f.then!.op === 'lose' ? -1 : 1 }], run: (t, f) => t.q!.unshift({ ...f.then!, i: f.i }) },
+  choose: { text: 'Scegli un modo', opts: (t, f) => f.modes!.map((m, k) => ({ k: 'm' + k, l: m.l, s: modeScore(t, f, m.fx) - (f.may ? 0.5 : 0) })), run: (t, f, k) => { const j = +k.slice(1); t.q!.unshift(...f.modes![j].fx.map(x => ({ ...x, i: f.i, u: x.u === -1 ? f.u : x.u, c: x.c ?? f.c })), ...(f.more && f.modes!.length > 1 ? [{ ...f, may: true, modes: f.modes!.filter((_, n) => n !== j) }] : [])) } },
+  attach: { text: 'Scegli la creatura', opts: (t, f) => { const a = findPerm(t, f.u!); if (!a) return []; const bad = (compile(def(a.p)!).stats[0]?.a ?? 0) < 0 || (compile(def(a.p)!).stats[0]?.b ?? 0) < 0 || /can't|doesn't/.test(def(a.p)!.oracle); return permOpts(t, (p, o) => isCreature(p) && !has(p, 'shroud') && !(o !== f.i && has(p, 'hexproof')) && (/Aura/.test(typeOf(a.p)) || o === f.i), (p, o) => p.uid === a.p.att ? 0 : (bad ? o !== f.i : o === f.i) ? 1 + value(p) * 0.3 : -5) }, run: (t, f, k) => { const a = findPerm(t, f.u!), g = at(t, k); if (a && g) { a.p.att = g.p.uid; log(t, f.i, 'info', `${pname(a.p)} assegnata a ${pname(g.p)}.`) } } },
+  aim: { text: 'Scegli il bersaglio', opts: (t, f) => { const it = t.stack!.find(x => x.id === f.u), g = it?.fx[f.n!]; return g ? OPS[g.op].opts!(t, g) : [] }, run: (t, f, k) => { const it = t.stack!.find(x => x.id === f.u); if (it) it.fx[f.n!].pick = k } },
+  negate: { text: 'Quale magia neutralizzi?', opts: (t, f) => {
+    const w = card(f.c!)?.oracle.match(/Counter target ([\w ]*?)spell/i)?.[1] || ''
+    return (t.stack || []).filter(x => x.kind === 'spell' && x.id !== f.u).filter(x => { const cr = card(x.name)?.type === 'creature', y = card(x.name)?.type; return /noncreature/.test(w) ? !cr : /creature/.test(w) ? cr : /instant/.test(w) ? y === 'instant' || y === 'sorcery' : true }).map(x => ({ k: 'k' + x.id, l: `${x.name} · ${t.seats[x.i].name}`, s: x.i === f.i ? -5 : 1 + cmc(card(x.name)!) }))
+  }, run: (t, f, k) => {
+    const it = t.stack!.find(x => x.id === +k.slice(1)); if (!it) return
+    if (/can't be countered/.test(card(it.name)?.oracle || '')) { log(t, f.i, 'bot', `${it.name} non può essere neutralizzata.`); return }
+    t.stack = t.stack!.filter(x => x !== it)
+    const s = t.seats[it.i]; if (it.cmd !== undefined) s.cmds[it.cmd].zone = true; else s.gy.push(it.name)
+    log(t, f.i, 'bot', `${f.c} neutralizza ${it.name} di ${s.name}.`)
+  } },
   draw: { run: (t, f) => { draw(t, f.i, f.n ?? 1); log(t, f.i, 'zone', `${t.seats[f.i].name} pesca ${f.n ?? 1}.`) } },
   gain: { run: (t, f) => gain(t, f.i, f.n!) },
   lose: { run: (t, f) => lose(t, f.i, f.n!) },
@@ -93,10 +141,10 @@ const OPS: Record<string, Op> = {
     const c = f.c ? card(f.c) : undefined, out: Opt[] = [], seen = new Set<string>()
     f.m!.forEach((m, j) => {
       if (m.k === 'face') { for (const [o, z] of t.seats.entries()) if (!z.lost && z.kind !== 'off') out.push({ k: 's' + o, l: `${z.name} (${z.life} PV)`, s: o === f.i ? -20 : z.life <= m.n! ? 60 : 1 + m.n! * 0.8 }); return }
-      for (const o of permOpts(t, (p, o) => is(p, m.f!) && !has(p, 'shroud') && !(o !== f.i && has(p, 'hexproof')) && (!c?.effect || !isCreature(p) || legalTarget(c, p, o, f.i)),
-        (p, o) => (o === f.i ? -1 : 1) * (m.k === 'dmg' && (tg(p) - p.dmg > m.n! || has(p, 'indestructible')) || m.k === 'destroy' && has(p, 'indestructible') || m.k === 'shrink' && tg(p) > m.n! ? 0.5 : worth(p)))) {
+      for (const o of permOpts(t, (p, o) => (!f.side || (f.side === 'own') === (o === f.i)) && is(p, m.f!) && !has(p, 'shroud') && !(o !== f.i && has(p, 'hexproof')) && (!c?.effect || !isCreature(p) || legalTarget(c, p, o, f.i)),
+        (p, o) => (o === f.i ? -1 : 1) * (m.k === 'tap' ? (p.tapped ? 0.1 : worth(p) * 0.4) : m.k === 'untap' ? (p.tapped ? -worth(p) * 0.4 : 0.1) : m.k === 'dmg' && (tg(p) - p.dmg > m.n! || has(p, 'indestructible')) || m.k === 'destroy' && has(p, 'indestructible') || m.k === 'shrink' && tg(p) > m.n! ? 0.5 : worth(p)))) {
         const k = seen.has(o.k) ? o.k + 'x' + j : o.k; seen.add(o.k)
-        out.push({ ...o, k, l: f.m!.length > 1 && m.k !== f.m![0].k ? `${o.l} (${{ destroy: 'distruggi', exile: 'esilia', dmg: m.n + ' danni', shrink: `-${m.n}/-${m.n}`, face: '' }[m.k]})` : o.l })
+        out.push({ ...o, k, l: f.m!.length > 1 && m.k !== f.m![0].k ? `${o.l} (${{ destroy: 'distruggi', exile: 'esilia', dmg: m.n + ' danni', shrink: `-${m.n}/-${m.n}`, face: '', bounce: 'in mano', tap: 'tappa', untap: 'stappa' }[m.k]})` : o.l })
       }
     })
     return out
@@ -106,14 +154,16 @@ const OPS: Record<string, Op> = {
     const m = k.includes('x') ? f.m![+k.split('x')[1]] : f.m!.find(m => m.f && is(g.p, m.f))!
     const w = has(g.p, 'ward') && g.i !== f.i ? def(g.p)?.oracle.match(/Ward (\{\d+\})/)?.[1] : null
     if (w && !pay(t.seats[f.i], parseCost(w))) { log(t, f.i, 'bot', `${f.c || 'La magia'} è neutralizzata da egida (${pname(g.p)}).`); return }
-    log(t, f.i, 'bot', `${f.c ? f.c + ': ' : ''}${{ destroy: 'distrugge', exile: 'esilia', dmg: `${m.n} danni a`, shrink: `-${m.n}/-${m.n} a`, face: '' }[m.k]} ${pname(g.p)} di ${t.seats[g.i].name}.`)
+    log(t, f.i, 'bot', `${f.c ? f.c + ': ' : ''}${{ destroy: 'distrugge', exile: 'esilia', dmg: `${m.n} danni a`, shrink: `-${m.n}/-${m.n} a`, face: '', bounce: 'fa tornare in mano', tap: 'tappa', untap: 'stappa' }[m.k]} ${pname(g.p)} di ${t.seats[g.i].name}.`)
     if (m.k === 'exile') leave(t, g.p.uid, 'ex')
+    else if (m.k === 'bounce') leave(t, g.p.uid, 'hand')
+    else if (m.k === 'tap' || m.k === 'untap') g.p.tapped = m.k === 'tap'
     else if (m.k === 'shrink') eot(g.p, -m.n!, -m.n!)
     else if (has(g.p, 'indestructible')) log(t, g.i, 'info', `${pname(g.p)} è indistruttibile.`)
     else if (m.k === 'destroy') leave(t, g.p.uid, 'gy')
     else { g.p.dmg += m.n!; if (g.p.dmg >= tg(g.p)) leave(t, g.p.uid, 'gy') }
   } },
-  pump: { text: 'Scegli la creatura da potenziare', opts: (t, f) => permOpts(t, (p, o) => isCreature(p) && !has(p, 'shroud') && !(o !== f.i && has(p, 'hexproof')), (p, o) => o !== f.i ? -5 : value(p) * 0.1 + (p.atk !== undefined ? 3 : !p.sick || has(p, 'haste') ? 1 : 0.1)), run: (t, f, k) => { const g = at(t, k); if (g) { eot(g.p, f.e![0], f.e![1]); log(t, f.i, 'info', `${pname(g.p)} prende +${f.e![0]}/+${f.e![1]} fino a fine turno.`) } } },
+  pump: { text: 'Scegli la creatura da potenziare', opts: (t, f) => permOpts(t, (p, o) => isCreature(p) && (!f.side || (f.side === 'own') === (o === f.i)) && !has(p, 'shroud') && !(o !== f.i && has(p, 'hexproof')), (p, o) => f.e![0] < 0 || f.e![1] < 0 ? (o === f.i ? -1 : 1) * (tg(p) <= -f.e![1] ? value(p) : 0.5) : o !== f.i ? -5 : value(p) * 0.1 + (p.atk !== undefined ? 3 : !p.sick || has(p, 'haste') ? 1 : 0.1)), run: (t, f, k) => { const g = at(t, k); if (g) { eot(g.p, f.e![0], f.e![1], f.kw); log(t, f.i, 'info', `${pname(g.p)} ${sgn(f.e!)} fino a fine turno.`) } } },
   edict: { text: 'Scegli la creatura da sacrificare', opts: (t, f) => permOpts(t, (p, o) => o === f.i && isCreature(p), p => 100 - value(p)), run: (t, _f, k) => leave(t, at(t, k)!.p.uid, 'gy', ' (sacrificio)') },
   sac: { text: 'Scegli cosa sacrificare', opts: (t, f) => permOpts(t, (p, o) => o === f.i && isCreature(p) && is(p, f.x!) && p.uid !== f.u, p => (f.s ?? 100) - worth(p)), run: (t, f, k) => { const g = at(t, k); if (g) { leave(t, g.p.uid, 'gy', ' (sacrificio)'); if (f.then) t.q!.push(f.then) } } },
   rean: { text: 'Scegli la creatura da rianimare', opts: (t, f) => t.seats.flatMap((z, o) => o !== f.i && !f.r!.any ? [] : z.gy.map((n, j) => ({ c: card(n), j })).filter(x => x.c?.type === 'creature' && (!f.r!.f || new RegExp(f.r!.f).test(x.c.typeLine)) && !(f.r!.nl && /Legendary/.test(x.c.typeLine)))
@@ -128,7 +178,7 @@ const OPS: Record<string, Op> = {
   tutor: { text: 'Cerca una carta nel grimorio', opts: (t, f) => libOpts(t, f.i, c => (f.n === undefined || cmc(c) <= f.n) && (!f.c || new RegExp(f.c).test(c.typeLine))), run: (t, f, k) => {
     const s = t.seats[f.i], n = k.slice(1), j = s.lib.indexOf(n); if (j < 0) return
     s.lib.splice(j, 1); shuffle(t, s.lib)
-    if (f.x === 'bf') { const p = newPerm(t, n, { tapped: true, sick: false }); s.bf.push(p); enter(t, p, f.i) } else if (f.x === 'top') s.lib.unshift(n); else s.hand.push(n)
+    if (f.x === 'bf' || f.x === 'bfu') { const p = newPerm(t, n, { tapped: f.x === 'bf', sick: false }); s.bf.push(p); enter(t, p, f.i) } else if (f.x === 'top') s.lib.unshift(n); else s.hand.push(n)
     log(t, f.i, 'zone', `${s.name} cerca ${f.x === 'hand' ? 'una carta' : n} nel grimorio.`)
   } },
   scry: { text: 'Prima carta del grimorio', opts: (t, f) => { const n = t.seats[f.i].lib[0], c = n ? card(n) : null; if (!c) return []; const lands = t.seats[f.i].bf.filter(isLand).length; const keep = c.type === 'land' ? (lands < 5 ? 2 : -2) : cmc(c) <= lands + 2 ? 1 : -1; return [{ k: 'top', l: `Tieni in cima: ${n}`, s: keep }, { k: 'bot', l: f.x === 'surveil' ? `Nel cimitero: ${n}` : `Metti in fondo: ${n}`, s: -keep }] }, run: (t, f, k) => { const s = t.seats[f.i]; if (k === 'bot') { const n = s.lib.shift()!; if (f.x === 'surveil') s.gy.push(n); else s.lib.push(n) } } },
@@ -170,6 +220,8 @@ const OPS: Record<string, Op> = {
   unblock: { run: (t, f) => { const g = findPerm(t, f.u!); if (g) eot(g.p, 0, 0, ['unblockable']) } },
   mana: { run: (t, f) => { const s = t.seats[f.i]; s.pool = [...(s.pool || []), ...Array<string>(f.n ?? 1).fill(f.x!)]; log(t, f.i, 'info', `${s.name} aggiunge ${f.n ?? 1} mana.`) } },
 }
+
+const modeScore = (t: Table, f: Fx, fx: Fx[]) => fx.reduce((a, x) => a + (OPS[x.op].opts ? Math.max(-1, ...OPS[x.op].opts!(t, { ...x, i: f.i }).map(o => o.s)) : x.op === 'lose' ? -2 : 2.5), 0)
 
 /* ---------- scripts ---------- */
 const lord = (a: number, b: number, kw: KW[] = []): Script['stat'] => (_t, p, i, q, j) => i === j && q !== p && isV(q) ? [a, b, kw] : null
@@ -270,12 +322,38 @@ const SCRIPTS: Record<string, Script> = {
   'Village Rites': { need: (t, i) => creatures(t.seats[i]).length > 0, spell: (t, i) => sacThen(t, i, 'Creature', { op: 'draw', i, n: 2 }), good: (t, i) => creatures(t.seats[i]).some(p => value(p) < 4) },
 }
 const cache = new Map<string, Script | null>()
-const front = (n: string) => { let s = cache.get(n); if (s === undefined) cache.set(n, s = SCRIPTS[n] || SCRIPTS[n.split(' // ')[0]] || null); return s }
+const front = (n: string) => { let s = cache.get(n); if (s === undefined) cache.set(n, s = SCRIPTS[n] || SCRIPTS[n.split(' // ')[0]] || fromPlan(n)); return s }
+/** A script built from the card's text (compile.ts). */
+function fromPlan(n: string): Script | null {
+  const c = card(n); if (!c || (c.name !== n && c.name.split(' // ')[0] !== n)) return null
+  const pl: Plan = compile(c), z: Script = {}, put = (t: Table, i: number, fx: Job[], p?: Perm) => { for (const f of fx) Q(t, i, f.op, { ...f, u: f.u === -1 ? p?.uid : f.u, ...(f.op === 'choose' ? { u: p?.uid } : {}), c: f.op === 'hit' || f.op === 'choose' ? c.name : f.c, ...(f.then ? { then: { ...f.then, i, u: f.then.u === -1 ? p?.uid : f.then.u } } : {}) }) }
+  if (pl.spell) z.spell = (t, i) => put(t, i, pl.spell!)
+  const by = (ev: string) => pl.trigs.filter(x => x.ev === ev)
+  for (const ev of ['etb', 'die', 'leave', 'atk', 'atkAll', 'blk', 'hit', 'up', 'boc', 'end', 'gain'] as const) { const ts = by(ev); if (ts.length) (z as Record<string, unknown>)[ev] = (t: Table, p: Perm, i: number) => { for (const x of ts) put(t, i, x.fx, p) } }
+  if (pl.aura) { const e = z.etb; z.etb = (t, p, i) => { Q(t, i, 'attach', { u: p.uid }); e?.(t, p, i) } }
+  const en = by('enter'), la = by('land'), de = by('death'), ca = by('cast')
+  if (en.length || la.length) z.enter = (t, p, i, q) => { for (const x of en) if (is(q, x.f!)) put(t, i, x.fx, p); if (isLand(q)) for (const x of la) put(t, i, x.fx, p) }
+  if (de.length) z.death = (t, p, i, d, o) => { for (const x of de) if (!(x.other && d === p) && !(x.mine && o !== i)) put(t, i, x.fx, p) }
+  if (ca.length) z.cast = (t, p, i, s, j) => { if (j === i) for (const x of ca) if (new RegExp(x.f!).test(s.typeLine)) put(t, i, x.fx, p) }
+  if (pl.stats.length) z.stat = (_t, p, i, q, j) => { let a = 0, b = 0, k: KW[] = [], hit = false; for (const s of pl.stats) if (s.on === 'att' ? p.att === q.uid : (s.on === 'mine') === (i === j) && !(s.other && p === q) && !(s.atk && q.atk === undefined) && (!s.f || is(q, s.f))) { hit = true; a += s.a; b += s.b; k = [...k, ...s.kw] } return hit ? [a, b, k] : null }
+  if (pl.acts.length) z.acts = pl.acts.map((x: PAct): Act => ({ l: x.l, cost: x.cost, tap: x.tap, sorc: x.sorc, ok: (t, _p, i) => !(x.sac && x.sac !== 'self' && !creatures(t.seats[i]).length) && !(x.life && t.seats[i].life <= x.life) && !(x.disc && !t.seats[i].hand.length) && !x.fx.some(f => f.op === 'hit' && !f.may && !OPS.hit.opts!(t, { ...f, i } as Fx).length),
+    run: (t, p, i) => { if (x.life) lose(t, i, x.life); if (x.disc) Q(t, i, 'discard'); if (x.sac === 'self') leave(t, p.uid, 'gy'); else if (x.sac) Q(t, i, 'sac', { x: 'Creature' }); put(t, i, x.fx, p) },
+    ai: (t, p, i) => x.fx[0].op === 'attach' ? (p.att === undefined && creatures(t.seats[i]).length ? 4 : 0) : t.phase === 'main1' && !x.tap ? 0 : x.fx.some(f => OPS[f.op].opts && !f.may && Math.max(-1, ...OPS[f.op].opts!(t, { ...f, i, u: f.u === -1 ? p.uid : f.u } as Fx).map(o => o.s)) <= 0) ? 0 : x.s })) 
+  return pl.spell || pl.trigs.length || pl.stats.length || pl.acts.length || pl.aura ? z : null
+}
 const BLOOD: Script = { acts: [{ l: 'Scarta una carta e sacrifica: pesca', cost: '{1}', tap: true, ok: (t, _p, i) => t.seats[i].hand.length > 0, run: (t, p, i) => { leave(t, p.uid, 'gy'); Q(t, i, 'discard', { then: { op: 'draw', i } }) }, ai: (t, _p, i) => t.phase === 'main2' && t.seats[i].hand.filter(n => card(n)?.type === 'land').length > 1 ? 2 : 0 }] }
-const scriptOf = (p: Perm) => p.tf ? front(p.tf.name) : p.token ? (p.token.name === 'Blood' ? BLOOD : null) : front(p.name)
-export const scripted = (name: string) => !!front(name)
+const TOKENS: Record<string, Script> = { Blood: BLOOD,
+  Food: { acts: [{ l: 'Sacrifica: guadagni 3 punti vita', cost: '{2}', tap: true, run: (t, p, i) => { leave(t, p.uid, 'gy'); Q(t, i, 'gain', { n: 3 }) }, ai: (t) => t.phase === 'main2' ? 1.1 : 0 }] },
+  Clue: { acts: [{ l: 'Sacrifica: pesca una carta', cost: '{2}', run: (t, p, i) => { leave(t, p.uid, 'gy'); Q(t, i, 'draw') }, ai: (t) => t.phase === 'main2' ? 4 : 0 }] } }
+const scriptOf = (p: Perm) => p.tf ? front(p.tf.name) : p.token ? (TOKENS[p.token.name] || null) : front(p.name)
+/** Everything the card says happens by itself. */
+export const scripted = (name: string) => { const c = card(name); return !!SCRIPTS[name] || !!SCRIPTS[name.split(' // ')[0]] || (!!c && compile(c).full && !c.name.includes(' // ')) }
 /** A bot may cast this scripted card now, and it makes sense to. */
-export function hasScript(c: CardDef, t: Table, i: number) { const s = front(c.name); return !!s?.spell && !(c.effect && c.name !== 'Village Rites') && (!s.need || s.need(t, i)) && (!s.good || s.good(t, i)) }
+export function hasScript(c: CardDef, t: Table, i: number) { const s = front(c.name); return !!s?.spell && !(isRemoval(c) || isCounter(c) || c.effect?.kind === 'pump') && (!s.need || s.need(t, i)) && (s.good ? s.good(t, i) : worthCasting(t, i, spellFx(t, i, c))) }
+const boardOf = (t: Table, i: number, f: string) => t.seats[i].bf.filter(p => is(p, f)).reduce((a, p) => a + worth(p), 0)
+const worthCasting = (t: Table, i: number, fx: Fx[]) => fx.every(f => f.op === 'sweep' ? opponents(t, i).reduce((a, o) => a + boardOf(t, o, f.c || 'Creature'), 0) > boardOf(t, i, f.c || 'Creature') * 2 + 8 : f.op === 'buffAll' ? creatures(t.seats[i]).length > 2 : !OPS[f.op].opts || f.may || OPS[f.op].opts!(t, f).some(o => o.s > 0))
+/** The whole text of this instant or sorcery is automatic. */
+export const hasText = (c: CardDef) => !c.oracle || !!front(c.name)?.spell || isCounter(c) || (!!c.effect && c.sim === 0)
 export const castable = (c: CardDef, t: Table, i: number) => { const s = front(c.name); return !s?.need || s.need(t, i) }
 export const tapMana = (p: Perm) => p.name === 'Sol Ring' ? 2 : p.name === 'Phyrexian Altar' ? 0 : 1
 export const isAttackForced = (p: Perm) => has(p, 'mustattack') || p.name === 'Zurgo Helmsmasher'
@@ -301,18 +379,20 @@ export function recalc(t: Table) {
 }
 export function enter(t: Table, p: Perm, i: number) {
   const s = t.seats[i], c = p.token || p.tf ? undefined : def(p)
+  if (c && c.type !== 'land') { const n = compile(c).plus; if (n) plus(p, n) }
   if (c?.type === 'land') {
     const o = c.oracle.replace(/\([^)]*\)/g, ''), m = o.match(/(?:This land|.{3,40}) enters tapped(?: unless you control ([^.]*))?\./)
     if (m) {
       const others = s.bf.filter(q => q !== p && isLand(q)), u = m[1] || '', num = { one: 1, two: 2, three: 3 }[u.split(' ')[0] as 'two']
-      const ok = !!u && (/basic lands/.test(u) ? others.filter(q => /^Basic/.test(def(q)!.typeLine)).length >= 2 : /other lands/.test(u) ? (/or fewer/.test(u) ? others.length <= num : others.length >= (num || 2)) : others.some(q => [...u.matchAll(/\b(Plains|Island|Swamp|Mountain|Forest)\b/g)].some(x => def(q)!.typeLine.includes(x[1]))))
+      const ok = !!u && (/opponents/.test(u) ? opponents(t, i).length >= 2 : /basic lands/.test(u) ? others.filter(q => /^Basic/.test(def(q)!.typeLine)).length >= 2 : /other lands/.test(u) ? (/or fewer/.test(u) ? others.length <= num : others.length >= (num || 2)) : others.some(q => [...u.matchAll(/\b(Plains|Island|Swamp|Mountain|Forest)\b/g)].some(x => def(q)!.typeLine.includes(x[1]))))
       if (!ok) p.tapped = true
     }
-    const g = o.match(/When this land enters, you gain (\d+) life/); if (g) Q(t, i, 'gain', { n: +g[1] })
+    const g = o.match(/When this land enters, you gain (\d+) life/); if (g) fire(t, p, i, () => Q(t, i, 'gain', { n: +g[1] }))
     if (s.gy.includes('Bloodghast')) { s.gy.splice(s.gy.indexOf('Bloodghast'), 1); const b = newPerm(t, 'Bloodghast'); s.bf.push(b); log(t, i, 'zone', 'Bloodghast torna in campo (terraferma).'); enter(t, b, i) }
   }
-  scriptOf(p)?.etb?.(t, p, i)
-  for (const q of s.bf) if (q !== p) scriptOf(q)?.enter?.(t, q, i, p)
+  const z = scriptOf(p)
+  if (z?.etb) { if (c?.type === 'land' && p.name !== 'Temple of Malice') { const was = sink; sink = null; z.etb(t, p, i); sink = was } else fire(t, p, i, () => z.etb!(t, p, i)) }
+  for (const q of [...s.bf]) { const f = q !== p && scriptOf(q)?.enter; if (f) fire(t, q, i, () => f(t, q, i, p)) }
   recalc(t)
 }
 /** Death triggers of p, collected while everything that dies with it is still there. Call the result once it has left. */
@@ -321,33 +401,79 @@ export function dies(t: Table, p: Perm, i: number): (() => void) | null {
   const w = t.seats.flatMap((s, j) => s.bf.map(q => ({ q, j, f: scriptOf(q)?.death })).filter(x => x.f)), own = scriptOf(p)?.die, demon = p.n === 99
   const back = !p.token && !p.cmd && (has(p, 'undying') && p.p1 <= 0 ? 1 : has(p, 'persist') && p.p1 >= 0 ? -1 : 0)
   return () => {
-    for (const x of w) x.f!(t, x.q, x.j, p, i)
-    if (demon) { Q(t, i, 'draw'); Q(t, i, 'token', { x: 'D' }) }
-    own?.(t, p, i)
+    for (const x of w) fire(t, x.q, x.j, () => x.f!(t, x.q, x.j, p, i))
+    if (demon) fire(t, p, i, () => { Q(t, i, 'draw'); Q(t, i, 'token', { x: 'D' }) })
+    if (own) fire(t, p, i, () => own(t, p, i))
     if (back) { const o = p.own ?? i, j = t.seats[o].gy.lastIndexOf(p.name); if (j >= 0) { t.seats[o].gy.splice(j, 1); const q = newPerm(t, p.name, { p1: back }); t.seats[o].bf.push(q); log(t, o, 'zone', `${p.name} ritorna (${back > 0 ? 'immortale' : 'persistere'}).`); enter(t, q, o) } }
   }
 }
 export function leaves(t: Table, p: Perm, i: number) {
-  scriptOf(p)?.leave?.(t, p, i)
+  { const f = scriptOf(p)?.leave; if (f) { if (p.name === 'Animate Dead') f(t, p, i); else fire(t, p, i, () => f(t, p, i)) } }
   for (const h of p.held || []) { const s = t.seats[h.own], j = s.ex.lastIndexOf(h.name); if (j >= 0) { s.ex.splice(j, 1); const q = newPerm(t, h.name); s.bf.push(q); log(t, h.own, 'zone', `${h.name} torna in campo.`); enter(t, q, h.own) } }
-  for (const s of t.seats) for (const q of s.bf) if (q.att === p.uid) { delete q.att; leave(t, q.uid, 'gy') }
+  for (const s of t.seats) for (const q of s.bf) if (q.att === p.uid) { delete q.att; if (!/Equipment/.test(typeOf(q))) leave(t, q.uid, 'gy') }
 }
 export function cast(t: Table, i: number, c: CardDef) {
   const s = t.seats[i]
-  for (const x of s.cmds) if (x.zone) front(x.name)?.castZone?.(t, i, c)
-  t.seats.forEach((z, j) => { for (const p of z.bf) { const f = scriptOf(p); if (j === i && f?.castZone) f.castZone(t, i, c); f?.cast?.(t, p, j, c, i); if (j === i && c.type !== 'creature' && has(p, 'prowess')) eot(p, 1, 1) } })
+  for (const x of s.cmds) { const f = x.zone && front(x.name)?.castZone; if (f) fire(t, x.name, i, () => f(t, i, c)) }
+  t.seats.forEach((z, j) => { for (const p of z.bf) { const f = scriptOf(p); if (j === i && f?.castZone) fire(t, p, i, () => f.castZone!(t, i, c)); if (f?.cast) fire(t, p, j, () => f.cast!(t, p, j, c, i)); if (j === i && c.type !== 'creature' && has(p, 'prowess')) eot(p, 1, 1) } })
 }
 export function attack(t: Table, atk: Perm[]) {
   const i = t.active; if (!atk.length) return
   recalc(t)
-  for (const p of [...atk]) scriptOf(p)?.atk?.(t, p, i)
-  for (const p of t.seats[i].bf) scriptOf(p)?.atkAll?.(t, p, i, atk)
+  for (const p of [...atk]) { const f = scriptOf(p)?.atk; if (f) fire(t, p, i, () => f(t, p, i)) }
+  for (const p of t.seats[i].bf) { const f = scriptOf(p)?.atkAll; if (f) fire(t, p, i, () => f(t, p, i, atk)) }
 }
-export function blocks(t: Table) { t.seats.forEach((s, i) => { for (const p of s.bf) if (p.blk !== undefined) scriptOf(p)?.blk?.(t, p, i) }) }
-export function combatHit(t: Table, p: Perm, i: number, _o: number, n: number) { if (n <= 0) return; scriptOf(p)?.hit?.(t, p, i); for (const q of t.seats[i].bf) scriptOf(q)?.hitAny?.(t, q, i, p) }
+export function blocks(t: Table) { t.seats.forEach((s, i) => { for (const p of s.bf) { const f = p.blk !== undefined && scriptOf(p)?.blk; if (f) fire(t, p, i, () => f(t, p, i)) } }) }
+export function combatHit(t: Table, p: Perm, i: number, _o: number, n: number) { if (n <= 0) return; const h = scriptOf(p)?.hit; if (h) fire(t, p, i, () => h(t, p, i)); for (const q of t.seats[i].bf) { const f = scriptOf(q)?.hitAny; if (f) fire(t, q, i, () => f(t, q, i, p)) } }
 export function phase(t: Table, ph: PhaseT) {
   const k = ph === 'upkeep' ? 'up' : ph === 'combat' ? 'boc' : ph === 'end' ? 'end' : null; if (!k) return
-  for (const p of [...t.seats[t.active].bf]) scriptOf(p)?.[k]?.(t, p, t.active)
+  for (const p of [...t.seats[t.active].bf]) { const f = scriptOf(p)?.[k]; if (f) fire(t, p, t.active, () => f(t, p, t.active)) }
+}
+
+/* ---------- the stack ---------- */
+const AIMED = new Set(['hit', 'pump', 'negate', 'control', 'ctr'])
+const spellFx = (t: Table, i: number, c: CardDef, pick?: string) => c.type === 'instant' || c.type === 'sorcery' ? collect(() => spellOps(t, i, c, pick)) : []
+/** A spell that needs a target and has none cannot be cast. */
+export const noTarget = (t: Table, i: number, c: CardDef) => spellFx(t, i, c).some(f => ((f.op === 'hit' && !f.may) || f.op === 'negate') && !OPS[f.op].opts!(t, f).length)
+export function putSpell(t: Table, i: number, c: CardDef, pick?: string, cmd?: number) {
+  const it: Item = { id: t.uid++, i, kind: 'spell', name: c.name, fx: spellFx(t, i, c, pick), n: 1, ok: [], cmd }
+  ;(t.stack ||= []).push(it)
+  cast(t, i, c)
+  it.fx.forEach((f, n) => { if (AIMED.has(f.op)) { if (f.op === 'negate') f.u = it.id; if (!f.pick) (t.q ||= []).push({ op: 'aim', i, u: it.id, n, c: c.name }) } })
+}
+/** Instants and flash cards a player could use right now. */
+export const answers = (t: Table, k: number) => { const s = t.seats[k]; return s.hand.some(n => { const c = card(n); return !!c && (c.type === 'instant' || (c.type !== 'land' && !!c.kw?.includes('flash'))) && castable(c, t, k) && canPay(s, c.cost) && (c.type !== 'instant' || ((!!c.effect || !!front(c.name)?.spell || isCounter(c)) && !noTarget(t, k, c))) }) }
+/** One step for the top item: the next player answers or passes; when all have passed it resolves. */
+function advance(t: Table) {
+  const top = t.stack!.at(-1)!, N = t.seats.length
+  for (let d = 0; d < N; d++) {
+    const k = (t.active + d) % N, s = t.seats[k]; if (s.lost || s.kind === 'off' || k === top.i || top.ok.includes(k)) continue
+    if (s.kind === 'human') { if (s.skip !== stamp(t) && answers(t, k)) { t.prio = k; return } }
+    else if (top.kind === 'spell' && worthCounter(t, k, top.i, card(top.name)!)) {
+      const j = s.hand.findIndex(n => isCounter(card(n)) && canPay(s, card(n)!.cost)); if (j >= 0 && castFromHand(t, k, j, false, 'k' + top.id).ok) return
+    }
+    top.ok.push(k)
+  }
+  t.stack!.pop(); const below = t.stack!.at(-1); if (below) below.ok = []
+  const s = t.seats[top.i]; if (s.lost) return
+  t.q ||= []
+  if (top.kind !== 'spell') { for (let k = 0; k < top.n; k++) t.q.push(...structuredCloneFx(top.fx)); return }
+  const c = card(top.name)!
+  if (c.type === 'instant' || c.type === 'sorcery') { t.q.push(...top.fx); s.gy.push(top.name); return }
+  const p = newPerm(t, top.name, top.cmd !== undefined ? { cmd: true } : {}); s.bf.push(p); log(t, top.i, 'zone', `${top.name} entra in campo.`); enter(t, p, top.i)
+}
+const cap1 = (s: string) => s[0].toUpperCase() + s.slice(1)
+const structuredCloneFx = (a: Fx[]) => a.map(f => ({ ...f }))
+/** The table in play: one step of the stack. Returns false when there is nothing to do or somebody has to choose. */
+export function tick(t: Table) { if (!t.stack?.length || t.ask || t.prio != null) return false; hold(() => advance(t)); flush(t); return true }
+export function pass(t: Table, k: number, allTurn = false) { if (t.prio !== k) return; t.prio = null; t.stack?.at(-1)?.ok.push(k); if (allTurn) t.seats[k].skip = stamp(t) }
+const who = (t: Table, k?: string) => !k ? '' : k[0] === 's' ? t.seats[+k.slice(1)]?.name : k[0] === 'k' ? t.stack?.find(x => x.id === +k.slice(1))?.name : k[0] === 'u' ? (() => { const g = findPerm(t, parseInt(k.slice(1))); return g ? pname(g.p) : '' })() : ''
+export const targetName = (t: Table, it: Item) => it.fx.map(f => who(t, f.pick)).filter(Boolean).join(', ')
+/** What an item will do, in a few words. */
+export function describe(it: Item): string {
+  if (it.label) return it.label
+  const d = (f: Fx): string => { const n = (f.n ?? 1) * it.n; return ({ draw: `Pesca ${n}`, tok: f.tok ? `Crea ${n} ${f.tok.name}${f.tok.art ? '' : ` ${f.tok.p}/${f.tok.t}`}` : '', hit: (f.m || []).map(m => ({ destroy: 'Distrugge', exile: 'Esilia', dmg: `${m.n} danni`, shrink: `-${m.n}/-${m.n}`, face: `${m.n} danni`, bounce: 'Fa tornare in mano', tap: 'Tappa', untap: 'Stappa' })[m.k]).filter((x, k, a) => a.indexOf(x) === k).join(' o '), ctr: `${n} segnalini +1/+1`, ctrAll: 'Segnalini +1/+1 alle tue creature', sweep: 'Spazza il campo', mill: `Macina ${n}`, discOpp: 'Fa scartare', edictAll: 'Fa sacrificare una creatura', prolif: 'Prolifera', negate: 'Neutralizza una magia', choose: 'Scegli un modo', attach: 'Si assegna a una creatura', maybe: f.then ? d(f.then) : '', buffAll: f.e ? `Creature: ${sgn(f.e)}` : '', self: f.e ? cap1(sgn(f.e)) : '', gain: `Guadagna ${n} PV`, lose: `Perde ${n} PV`, drain: `${f.one ? 'Un avversario perde' : 'Ogni avversario perde'} ${n} PV${f.g ? ` e tu ne guadagni ${f.g * it.n}` : ''}`, token: `Crea ${n} pedin${n > 1 ? 'e' : 'a'}`, blood: `Crea ${n} Sangue`, counter: 'Segnalino +1/+1', counters: 'Segnalino +1/+1 su ogni tuo Vampiro', edict: 'Sacrifica una creatura', rean: 'Rianima una creatura', regrow: 'Riprende una carta dal cimitero', tutor: 'Cerca una carta', scry: 'Profetizza 1', pump: f.e ? `Una creatura ${sgn(f.e)}` : '', blink: 'Fa rientrare i tuoi permanenti', ringExile: 'Esilia un artefatto o incantesimo', control: 'Prende il controllo di una creatura', demon: 'Un Vampiro attaccante diventa Demone', henrika: 'Scegli un modo', pay: f.then ? `Puoi pagare: ${d(f.then).toLowerCase()}` : '', sac: f.then ? `Sacrifica: ${d(f.then).toLowerCase()}` : 'Sacrifica una creatura', discard: 'Scarta una carta', sorin6: 'Distrugge fino a tre creature e le prende', lifelinkAll: 'Legame vitale alle tue creature' } as Record<string, string>)[f.op] || '' }
+  return [...new Set(it.fx.map(d).filter(Boolean))].join(', ')
 }
 
 /* ---------- resolution ---------- */
@@ -355,25 +481,31 @@ export function flush(t: Table) {
   if (busy || holding) return
   busy = true
   try {
-    for (let g = 0; g < 1500 && !t.ask; g++) {
-      const f = t.q?.shift()
+    t.q ||= []; t.stack ||= []
+    let g = 0
+    for (; g < 4000 && !t.ask; g++) {
       if (t.seats.some(s => !s.lost && s.kind !== 'off' && (s.life <= 0 || s.poison >= 10))) checkLoss(t)
+      const f = t.q.shift()
       if (f) { if (!t.seats[f.i].lost) step(t, f); continue }
       recalc(t)
       const dead = t.seats.flatMap(s => creatures(s).filter(p => tg(p) <= 0).map(p => p.uid)), gone = t.seats.flatMap(s => s.bf.filter(p => p.exi && !s.bf.some(q => isV(q) && /Legendary/.test(def(q)?.typeLine || ''))).map(p => p.uid))
-      if (!dead.length && !gone.length) break
-      for (const u of gone) leave(t, u, 'ex')
-      if (dead.length) killAll(t, dead)
+      if (dead.length || gone.length) { for (const u of gone) leave(t, u, 'ex'); if (dead.length) killAll(t, dead); continue }
+      if (t.tr?.length) {   // triggers: the active player's go on first; each player's resolve in the order they happened
+        const N = t.seats.length, tr = t.tr.filter(x => !t.seats[x.i].lost).reverse().sort((a, b) => (a.i - t.active + N) % N - (b.i - t.active + N) % N)
+        t.tr = []; t.stack.push(...tr); continue
+      }
+      if (t.live || !t.stack.length) break
+      advance(t)
     }
-    if (!t.ask && (t.q?.length || 0) > 0) { log(t, null, 'info', 'Ciclo di inneschi interrotto dopo 1500 passi.'); t.q = [] }
+    if (g >= 4000) { log(t, null, 'info', 'Ciclo di inneschi interrotto.'); t.q = []; t.stack = []; t.tr = [] }
   } finally { busy = false }
   checkLoss(t)
 }
 function step(t: Table, f: Fx) {
   const op = OPS[f.op], who = f.by ?? f.i
   if (!op.opts) return op.run(t, f, '')
-  const o = op.opts(t, f); if (!o.length) return
-  if (f.pick) { const k = o.find(x => x.k === f.pick); if (k) return op.run(t, f, k.k) }
+  const o = op.opts(t, f); if (!o.length) { if (f.pick) log(t, f.i, 'info', `${f.c || 'Effetto'}: il bersaglio non è più legale.`); return }
+  if (f.pick) { const k = o.find(x => x.k === f.pick); if (k) op.run(t, f, k.k); else log(t, f.i, 'info', `${f.c || 'Effetto'}: il bersaglio non è più legale.`); return }
   if (t.seats[who].kind === 'human') {
     if (o.length === 1 && !f.may) return op.run(t, f, o[0].k)
     t.ask = { i: who, text: op.text || '', may: !!f.may, opts: (o[0].k[0] === 'u' ? [...o].sort((a, b) => b.s - a.s) : o).map(({ k, l }) => ({ k, l })), fx: f }; return
@@ -386,8 +518,9 @@ export function answer(t: Table, k: string | null) { const a = t.ask; if (!a) re
 
 /** Queue what an instant or sorcery does. Returns whether its whole text is covered. */
 export function spellOps(t: Table, i: number, c: CardDef, pick?: string) {
-  const s = front(c.name), n = (t.q ||= []).length, e = c.effect
+  const s = front(c.name), box = sink || (t.q ||= []), n = box.length, e = c.effect
   if (s?.spell) s.spell(t, i)
+  else if (isCounter(c)) Q(t, i, 'negate', { c: c.name })
   else if (e) {
     if (e.kind === 'draw') Q(t, i, 'draw', { n: e.amount })
     else if (e.kind === 'gain') Q(t, i, 'gain', { n: e.amount })
@@ -395,15 +528,15 @@ export function spellOps(t: Table, i: number, c: CardDef, pick?: string) {
     else if (e.kind === 'destroy') Q(t, i, 'hit', { c: c.name, m: [{ k: /Exile target/.test(c.oracle) ? 'exile' : 'destroy', f: 'Creature' }] })
     else Q(t, i, 'hit', { c: c.name, m: [...(e.target === 'opp' ? [] : [{ k: 'dmg' as const, f: 'Creature', n: e.amount }]), ...(e.target === 'any' || e.target === 'opp' ? [{ k: 'face' as const, n: e.amount }] : [])] })
   }
-  if (pick && t.q[n]) t.q[n].pick = pick
-  return !!s?.spell || (!!e && c.sim === 0)
+  if (pick && box[n]) box[n].pick = pick
+  return !!s?.spell || isCounter(c) || (!!e && c.sim === 0)
 }
 
 /* ---------- activated abilities ---------- */
 export interface Abil { k: string; l: string; s: number }
 export function abilities(t: Table, i: number): Abil[] {
   const s = t.seats[i], out: Abil[] = [], main = t.active === i && (t.phase === 'main1' || t.phase === 'main2')
-  if (s.lost || t.ask) return out
+  if (s.lost || t.ask) return out   // during another player's item too: abilities can be used in response
   for (const p of s.bf) scriptOf(p)?.acts?.forEach((a, j) => {
     if (a.tap && (p.tapped || (isCreature(p) && p.sick && !has(p, 'haste')))) return
     if ((a.sorc && !main) || (a.ok && !a.ok(t, p, i))) return
@@ -417,15 +550,19 @@ export function abilities(t: Table, i: number): Abil[] {
 export function activate(t: Table, i: number, k: string): boolean {
   const s = t.seats[i]; if (!abilities(t, i).some(a => a.k === k)) return false
   const fromGy = (n: string) => s.gy.splice(s.gy.indexOf(n), 1)
-  if (k === 'oath') { pay(s, parseCost('{1}{B}')); fromGy('Oathsworn Vampire'); cast(t, i, card('Oathsworn Vampire')!); resolveSpell(t, i, 'Oathsworn Vampire', ' dal cimitero') }
+  if (k === 'oath') { pay(s, parseCost('{1}{B}')); fromGy('Oathsworn Vampire'); log(t, i, 'cast', `${s.name} lancia Oathsworn Vampire dal cimitero.`); putSpell(t, i, card('Oathsworn Vampire')!) }
   else if (k === 'fore') { pay(s, parseCost('{B}')); for (const b of bloods(t, i).slice(0, 2)) leave(t, b.uid, 'gy'); fromGy('Falkenrath Forebear'); const p = newPerm(t, 'Falkenrath Forebear'); s.bf.push(p); enter(t, p, i) }
   else {
     const [u, j] = k.split('.').map(Number), p = findPerm(t, u)!.p, a = scriptOf(p)!.acts![j]
     if (a.tap) p.tapped = true
     if (a.cost) pay(s, parseCost(a.cost))
-    log(t, i, 'bot', `${s.name} attiva ${pname(p)}: ${a.l}.`); a.run(t, p, i)
+    log(t, i, 'bot', `${s.name} attiva ${pname(p)}: ${a.l}.`); 
+    const name = pname(p), fx = collect(() => a.run(t, p, i))
+    if (JSON.stringify(fx).includes('"op":"mana"')) (t.q ||= []).push(...fx)   // mana abilities do not use the stack
+    else if (fx.length) (t.stack ||= []).push({ id: t.uid++, i, kind: 'abil', name, label: a.l, fx, n: 1, ok: [], u })
   }
+  t.n = (t.n || 0) + 1; if (t.prio === i) t.prio = null
   recalc(t); flush(t); return true
 }
 /** Rule-based bots use whatever ability looks good, best first. */
-export function botActs(t: Table, i: number) { for (let g = 0; g < 8; g++) { const a = abilities(t, i).filter(a => a.s > 1).sort((a, b) => b.s - a.s)[0]; if (!a || !activate(t, i, a.k)) return } }
+export function botActs(t: Table, i: number) { for (let g = 0; g < 8; g++) { const a = abilities(t, i).filter(a => a.s > 1).sort((a, b) => b.s - a.s)[0]; if (!a || !activate(t, i, a.k) || t.live) return } }

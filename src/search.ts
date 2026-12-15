@@ -36,7 +36,7 @@ const HIDDEN = '?'
 export function view(t: Table, me: number): Table {
   return {
     ...t, log: [], last: null, undo: null, rs: 0,
-    q: [], ask: null,
+    q: [], ask: null, stack: [], tr: [], prio: null, live: false,
     seats: t.seats.map((s, i) => {
       const { plan: _plan, ...pub } = s as SimSeat
       return i === me ? { ...pub, lib: [...s.lib].sort() } : { ...pub, hand: s.hand.map(() => HIDDEN), lib: s.lib.map(() => HIDDEN) }
@@ -77,7 +77,7 @@ function knowledge(v: Table, me: number, decks: string[][]): Know {
 /** One possible world: every seat is played by rules, hidden cards are dealt at random. */
 function deal(v: Table, me: number, kn: Know, r: Rng): Table {
   return {
-    ...v, rs: Math.floor(r() * 2 ** 31), log: [], q: [], ask: null,
+    ...v, rs: Math.floor(r() * 2 ** 31), log: [], q: [], ask: null, stack: [], tr: [],
     seats: v.seats.map((s, i): SimSeat => {
       const hidden = i === me ? null : sample(kn.pools[i], s.hand.length + Math.min(LIB, s.lib.length), r)
       return {
@@ -93,7 +93,7 @@ function deal(v: Table, me: number, kn: Know, r: Rng): Table {
 /* ---------- decisions ---------- */
 /** Seat of a master bot that has to decide now, or -1. */
 export function thinker(t: Table): number {
-  if (!t.started || t.ask) return -1
+  if (!t.started || t.ask || t.stack?.length || t.prio != null) return -1
   const master = (i: number) => t.seats[i].kind === 'bot' && t.seats[i].profile === 'master' && !t.seats[i].lost
   if (t.phase === 'combat' && t.declared) return t.seats.findIndex((s, i) => !s.ready && master(i) && t.seats[t.active].bf.some(p => p.atk === i))
   return master(t.active) && (t.phase === 'main1' || t.phase === 'main2' || t.phase === 'combat') ? t.active : -1

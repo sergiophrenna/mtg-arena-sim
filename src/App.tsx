@@ -8,7 +8,7 @@ import { PlayPage, DecksPage, Builder, buildStarters, type StartSeat } from './p
 import { DeckView } from './deckview'
 import { thinker, apply as applyAct } from './search'
 import { think } from './think'
-import { abilities, activate, answer, scripted } from './effects'
+import { type Item, abilities, activate, answer, answers, describe, pass, scripted, targetName, tick } from './effects'
 import { type Deck, listDecks, saveDeck, deleteDeck, newId } from './decks'
 import {
   type CardDef, type Color, COLORS, type KW, KWS, KW_IT, SIM_IT, cmc, findCard, searchCards, loadDB, DB_META, fetchCardOnline, ARCHETYPES,
@@ -79,8 +79,8 @@ export function CardTile({ p, name, size, onClick, selected, images, badge, dim 
   const isC = p ? isCreature(p) : c?.type === 'creature'
   const title = p?.token ? `Pedina ${p.token.name} ${p.token.p}/${p.token.t}` : c ? `${c.name}\n${c.typeLine}\n\n${c.oracle}\n\n${scripted(c.name) ? 'Effetti automatici' : SIM_IT[c.sim]}` : name
   return (
-    <button type="button" onClick={onClick} title={title}
-      className={`group relative shrink-0 ${W} overflow-hidden rounded-[7px] text-left transition-all duration-200 ease-out
+    <button type="button" onClick={onClick} aria-label={title.split('\n')[0]} data-card={p?.token ? undefined : name}
+      className={`group relative shrink-0 ${W} overflow-hidden rounded-[7px] text-left transition-all duration-300 ease-out ${p ? 'wb-enter' : ''} ${p?.atk !== undefined ? 'wb-attack' : ''}
         ${p?.tapped ? 'rotate-[9deg] opacity-60' : ''} ${dim ? 'opacity-40' : ''}
         ${onClick ? 'cursor-pointer hover:-translate-y-0.5' : 'cursor-default'}
         ${selected ? 'ring-2 ring-[#f2d28a] ring-offset-2 ring-offset-[#0D0F12]' : ''}
@@ -184,7 +184,7 @@ function SeatHeader({ t, i, ctl, onAct, onExpand, you, me }: { t: Table; i: numb
       </div>
       <div className="flex items-center gap-1">
         {ctl && <button type="button" onClick={() => life(-1)} onContextMenu={e => { e.preventDefault(); life(-5) }} className="grid h-7 w-7 place-items-center rounded-full border border-white/10 text-stone-300 hover:bg-white/5" aria-label="Perdi 1 PV"><Minus className="h-3.5 w-3.5" /></button>}
-        <span className={`font-display min-w-[2.2ch] text-center text-[28px] font-bold tabular-nums leading-none ${s.life <= 10 ? 'text-red-400' : 'text-stone-50'}`}>{s.life}</span>
+        <span key={s.life} className={`wb-life font-display min-w-[2.2ch] text-center text-[28px] font-bold tabular-nums leading-none ${s.life <= 10 ? 'text-red-400' : 'text-stone-50'}`}>{s.life}</span>
         {ctl && <button type="button" onClick={() => life(1)} onContextMenu={e => { e.preventDefault(); life(5) }} className="grid h-7 w-7 place-items-center rounded-full border border-white/10 text-stone-300 hover:bg-white/5" aria-label="Guadagna 1 PV"><Plus className="h-3.5 w-3.5" /></button>}
       </div>
       <div className="flex items-center gap-1 rounded-full border border-emerald-500/30 px-1.5 py-0.5 text-[12px] text-emerald-200" title="Segnalini veleno (10 = sconfitta)">
@@ -223,13 +223,13 @@ function Board({ t, i, size, images, sel, onPerm }: { t: Table; i: number; size:
         <div className="flex flex-wrap items-center gap-1.5">
           {size === 'md' && row(other, 'sm')}
           {size === 'sm' && other.map(p => (
-            <button key={p.uid} type="button" onClick={() => onPerm(p.uid, i)} title={def(p)?.oracle}
+            <button key={p.uid} type="button" onClick={() => onPerm(p.uid, i)} data-card={p.token ? undefined : p.name}
               className={`rounded-sm border px-1.5 py-0.5 text-[11px] ${p.tapped ? 'border-white/5 text-stone-500' : 'border-white/15 text-stone-300'} ${sel === p.uid ? 'ring-1 ring-[#f2d28a]' : ''}`}>{pname(p)}</button>
           ))}
           {landGroups.map(([n, ps]) => {
             const c = card(n), untapped = ps.filter(p => !p.tapped)
             return (
-              <button key={n} type="button" onClick={() => onPerm((untapped[0] || ps[0]).uid, i)} title="Clic: tappa/stappa una terra"
+              <button key={n} type="button" onClick={() => onPerm((untapped[0] || ps[0]).uid, i)} data-card={n}
                 className={`flex items-center gap-1 rounded-sm border border-white/10 bg-[#0D0F12]/60 px-1.5 py-0.5 text-[11.5px] text-stone-300 hover:border-[#C89B3C]/40 ${ps.some(p => sel === p.uid) ? 'ring-1 ring-[#f2d28a]' : ''}`}>
                 <span className="inline-flex gap-0.5">{(c?.produces || []).slice(0, 3).map(m => <Pip key={m} c={m} size={11} />)}</span>
                 <span className="max-w-[110px] truncate">{n}</span>
@@ -241,6 +241,55 @@ function Board({ t, i, size, images, sel, onPerm }: { t: Table; i: number; size:
       )}
     </div>
   )
+}
+
+/* ---------------- reading a card, and the item being resolved ---------------- */
+function BigCard({ name, images, w }: { name: string; images: boolean; w: number }) {
+  const c = card(name), [ok, setOk] = useState(true)
+  if (images && ok && c) return <img src={imgUrl(name)} alt={name} onError={e => retryImg(e, setOk)} className="rounded-[12px]" style={{ width: w }} />
+  return (
+    <div className="flex flex-col overflow-hidden rounded-[12px] border border-[#C89B3C]/60 bg-[#181B20] text-left" style={{ width: w, minHeight: w * 1.2 }}>
+      <div className="h-2" style={{ background: c ? frameBg(c) : '#9aa0a8' }} />
+      <div className="flex items-start justify-between gap-2 px-3 pt-2"><span className="font-card text-[16px] font-bold leading-tight text-stone-50">{name}</span>{c && c.type !== 'land' && <Cost c={c} size={14} />}</div>
+      <div className="px-3 pt-1 text-[12px] text-stone-400">{c?.typeLine || 'Pedina'}</div>
+      <div className="font-rules flex-1 whitespace-pre-line px-3 py-2 text-[13px] leading-snug text-stone-200">{c?.oracle}</div>
+      {c?.type === 'creature' && <div className="self-end px-3 pb-2 text-[16px] font-bold text-stone-50">{c.power}/{c.toughness}</div>}
+    </div>
+  )
+}
+/** The table goes dark and only the card on top of the stack stays lit. */
+function Spotlight({ t, images }: { t: Table; images: boolean }) {
+  const top: Item | undefined = t.ask ? undefined : t.stack?.at(-1); if (!top) return null
+  const rest = t.stack!.slice(0, -1).reverse(), tgt = targetName(t, top), answering = t.prio != null
+  return (
+    <div className={`pointer-events-none fixed inset-0 z-40 flex justify-center px-4 ${answering ? 'items-start pt-16' : 'wb-dim items-center bg-black/75'}`}>
+      <div key={top.id} className="wb-spot flex max-w-[92vw] flex-col items-center gap-2">
+        <div className="wb-glow rounded-[12px]"><BigCard name={top.name} images={images} w={answering ? 170 : 230} /></div>
+        <div className="rounded-md bg-[#0D0F12]/95 px-3 py-2 text-center text-[13.5px] text-stone-200 ring-1 ring-white/10">
+          <span className="font-semibold" style={{ color: SEATC[top.i] }}>{t.seats[top.i].name}</span> {top.kind === 'spell' ? 'lancia' : top.kind === 'trig' ? 'innesca' : 'attiva'} <b className="text-stone-50">{top.name}</b>{top.n > 1 ? ` ×${top.n}` : ''}{tgt && <> → <b className="text-stone-50">{tgt}</b></>}
+          {top.kind !== 'spell' && <div className="text-stone-400">{describe(top)}</div>}
+          {answering && <div className="mt-1 font-semibold text-stone-50">Vuoi rispondere? Gioca una carta o passa.</div>}
+        </div>
+        {rest.length > 0 && <div className="flex max-w-[420px] flex-wrap justify-center gap-1 text-[11.5px] text-stone-400">In attesa: {rest.slice(0, 5).map(x => <span key={x.id} className="rounded-sm bg-[#0D0F12]/95 px-1.5 ring-1 ring-white/10">{x.name}{x.n > 1 ? ` ×${x.n}` : ''}</span>)}{rest.length > 5 && `+${rest.length - 5}`}</div>}
+      </div>
+    </div>
+  )
+}
+/** Rest the pointer on a card, or hold a finger on it, to read it large. */
+function Reader({ images }: { images: boolean }) {
+  const [at, setAt] = useState<{ name: string; left: boolean } | null>(null)
+  useEffect(() => {
+    let id = 0, cur: Element | null = null
+    const arm = (e: PointerEvent, ms: number) => { const el = (e.target as Element).closest?.('[data-card]') || null; if (el === cur) return; clearTimeout(id); cur = el; setAt(null); if (el) id = window.setTimeout(() => setAt({ name: el.getAttribute('data-card')!, left: e.clientX > innerWidth / 2 }), ms) }
+    const over = (e: PointerEvent) => { if (e.pointerType === 'mouse') arm(e, 350) }
+    const down = (e: PointerEvent) => { if (e.pointerType === 'mouse') off(); else { cur = null; arm(e, 350) } }
+    const off = () => { clearTimeout(id); setAt(null) }
+    const up = (e: PointerEvent) => { if (e.pointerType !== 'mouse') { off(); cur = null } }
+    document.addEventListener('pointerover', over); document.addEventListener('pointerdown', down); document.addEventListener('pointerup', up); document.addEventListener('pointercancel', up); window.addEventListener('keydown', off)
+    return () => { clearTimeout(id); document.removeEventListener('pointerover', over); document.removeEventListener('pointerdown', down); document.removeEventListener('pointerup', up); document.removeEventListener('pointercancel', up); window.removeEventListener('keydown', off) }
+  }, [])
+  if (!at) return null
+  return <div className={`wb-read pointer-events-none fixed top-1/2 z-[60] -translate-y-1/2 drop-shadow-2xl ${at.left ? 'left-4' : 'right-4'}`}><BigCard name={at.name} images={images} w={260} /></div>
 }
 
 /* ---------------- modals ---------------- */
@@ -365,7 +414,7 @@ function TableApp() {
   const [images, setImages] = useState(false)
   const [bottomSel, setBottomSel] = useState<number[]>([])
   const [paused, setPaused] = useState(false)
-  const [speed, setSpeed] = useState(700)
+  const [speed, setSpeed] = useState(900)
   const [toast, setToast] = useState('')
   const room = useRef<Room | null>(null)
   const [peers, setPeers] = useState<{ id: string; name: string }[]>([])
@@ -385,7 +434,7 @@ function TableApp() {
         room.current = r
         r.presence({ id: ME, name: myName })
         r.onPeers(ps => setPeers(ps.map(p => ({ id: p.state?.id || '', name: p.state?.name || '?' })).filter(p => p.id)))
-        r.on('state', d => { const x = d as Table; if (!x || typeof x.v !== 'number') return; const cur = tRef.current; if (!cur || x.v > cur.v || (x.v === cur.v && x.by < cur.by)) { hist.current.push(x); hist.current = hist.current.slice(-80); if (!cur) setRoute('tavolo'); setT(x) } })
+        r.on('state', d => { const x = d as Table; if (!x || typeof x.v !== 'number') return; const cur = tRef.current; if (!cur || x.v > cur.v || (x.v === cur.v && x.by < cur.by)) { hist.current.push(x); hist.current = hist.current.slice(-250); if (!cur) setRoute('tavolo'); setT(x) } })
         r.on('hello', () => { const cur = tRef.current; if (cur && isHost()) r.emit('state', cur) })
         r.emit('hello', { id: ME })
       } catch { /* room unavailable: local table */ }
@@ -396,7 +445,7 @@ function TableApp() {
   const isHost = () => { const ids = [ME, ...peersRef.current.map(p => p.id)].sort(); return ids[0] === ME }
   const online = peers.length > 1
 
-  const publish = useCallback((x: Table) => { hist.current.push(x); hist.current = hist.current.slice(-80); setT(x); room.current?.emit('state', x) }, [])
+  const publish = useCallback((x: Table) => { hist.current.push(x); hist.current = hist.current.slice(-250); setT(x); room.current?.emit('state', x) }, [])
   /** Every change goes through act: clone, mutate, bump version, broadcast. */
   const act = useCallback((label: string, hidden: boolean, fn: (x: Table) => void, record = true) => {
     const cur = tRef.current; if (!cur) return
@@ -429,11 +478,41 @@ function TableApp() {
     x.seats.forEach((s, i) => { if (s.kind === 'human' && i === 0) s.owner = ME })
     hist.current = []
     myDeck.current = { id: cfg.seats[0]?.kind === 'human' ? cfg.seats[0].deck.id : '', seed, done: false }
+    x.live = true
     publish(x); setView(0); setSel(null); setBottomSel([]); nav('tavolo')
   }
-  /* bots (host only) */
+  /* The clock of the game (host only): resolves the stack, walks the automatic phases and plays the bots, one visible step at a time. */
+  const chain = useRef(0)
   useEffect(() => {
-    if (!t || !t.started || t.ask || paused || winner(t) !== null || !isHost()) return
+    if (!t || !t.started || t.ask || t.prio != null || winner(t) !== null || !isHost()) return
+    const A = t.seats[t.active], bot = A.kind === 'bot', top = t.stack?.at(-1)
+    const later = (ms: number, fn: (x: Table) => void | boolean, own = false) => {
+      const id = setTimeout(() => {
+        const cur = tRef.current; if (!cur || cur.v !== t.v) return
+        const x: Table = structuredClone(cur); if (fn(x) === false) return
+        x.v = cur.v + 1; x.by = ME; if (!own) x.last = null
+        publish(x)
+      }, ms)
+      return () => clearTimeout(id)
+    }
+    if (top) {
+      if (paused && t.seats[top.i].kind === 'bot') return
+      const k = chain.current++     // long chains of triggers speed up
+      return later(Math.max(90, (top.kind === 'spell' ? (t.seats[top.i].kind === 'bot' ? 2 : 1.1) : 1.3) * speed / (1 + Math.max(0, k - 3) * 0.25)), x => tick(x), t.seats[top.i].kind === 'human')
+    }
+    chain.current = 0
+    const atk = t.phase === 'combat' && t.declared ? A.bf.filter(p => p.atk !== undefined) : []
+    if (t.phase === 'combat' && t.declared) {
+      // defenders with nothing to block with and nothing to cast are not asked
+      const idle = t.seats.findIndex((s, i) => s.kind === 'human' && !s.ready && atk.some(a => a.atk === i) && !s.bf.some(b => atk.some(a => a.atk === i && canBlock(b, a))) && !answers(t, i))
+      if (idle >= 0) return later(speed, x => { x.seats[idle].ready = true })
+      if (!bot && !t.seats.some((s, i) => !s.ready && atk.some(a => a.atk === i)) && !answers(t, t.active)) return later(speed, x => resolveCombat(x), true)
+    }
+    if (!bot) {
+      if (t.phase === 'untap' || t.phase === 'upkeep' || t.phase === 'draw') return later(t.phase === 'draw' ? 500 : 280, x => nextPhase(x))
+      if (t.fin === t.active && !(t.phase === 'combat' && t.declared)) return later(140, x => nextPhase(x))
+    }
+    if (paused) return
     const who = thinker(t)
     if (who >= 0) {   // master bot: search first, then play the chosen move
       let off = false
@@ -449,15 +528,8 @@ function TableApp() {
       })()
       return () => { off = true }
     }
-    const s = t.seats[t.active]; if (s.kind !== 'bot') return
-    const id = setTimeout(() => {
-      const cur = tRef.current; if (!cur) return
-      const x: Table = structuredClone(cur)
-      if (!botStep(x)) return
-      x.v = cur.v + 1; x.by = ME; x.last = null
-      publish(x)
-    }, speed)
-    return () => clearTimeout(id)
+    if (!bot) return
+    return later(atk.length ? speed * 1.7 : /main|combat/.test(t.phase) ? speed : speed * 0.45, x => botStep(x))
   }, [t, paused, speed])
 
   /* undo */
@@ -478,9 +550,15 @@ function TableApp() {
   useEffect(() => { if (t?.undo && t.undo.by === ME && t.undo.votes.length) doRevert(t, t.undo.prevV, t.undo.label) }, [t])
 
   /* keyboard */
+  const primary = useRef<{ go: (() => void) | null; next: (() => void) | null }>({ go: null, next: null })
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
       if ((e.target as HTMLElement).closest('input,textarea,select')) return
+      if ((e.key === ' ' || e.key === 'Enter') && tRef.current && !document.querySelector('[role=dialog]')) {
+        const f = e.key === ' ' ? primary.current.go : primary.current.next
+        if (e.key === ' ' || f) { e.preventDefault(); (document.activeElement as HTMLElement | null)?.blur?.() }
+        if (!e.repeat) f?.()
+      }
       if (e.key.toLowerCase() === 'z' && (e.ctrlKey || e.metaKey) && canUndo) { e.preventDefault(); undo() }
       if (e.key === 'Escape') setSel(null)
     }
@@ -557,11 +635,11 @@ function TableApp() {
   const cast = (free: boolean) => {
     if (sel?.kind !== 'hand') return
     const nm = me.hand[sel.idx], cd = card(nm)
-    const main = t.active === view && (t.phase === 'main1' || t.phase === 'main2')
+    const main = t.active === view && !t.stack?.length && (t.phase === 'main1' || t.phase === 'main2')
     if (!free && cd && !main && cd.type !== 'instant' && !cd.kw?.includes('flash')) { setToast(`${nm} si gioca solo nella tua fase principale (non ha lampo)`); return }
-    let res: { ok: boolean; countered?: string } = { ok: false }
+    let res = { ok: false }
     act(free ? `Metti in campo ${nm}` : `Lancia ${nm}`, false, x => { res = castFromHand(x, view, sel.idx, free) })
-    setTimeout(() => { if (!res.ok) setToast(`Non puoi lanciare ${nm}: mana insufficiente o nessun bersaglio`); else if (res.countered) setToast(`${res.countered} ha neutralizzato ${nm}`) }, 0)
+    setTimeout(() => { if (!res.ok) setToast(`Non puoi lanciare ${nm}: mana insufficiente o nessun bersaglio`) }, 0)
     setSel(null)
   }
   const handTo = (to: 'gy' | 'ex' | 'bottom' | 'top') => {
@@ -580,10 +658,19 @@ function TableApp() {
   const advance = () => act(`Fase: ${PH_IT[t.phase]} → successiva`, PH[PH.indexOf(t.phase) + 1] === 'draw' || t.phase === 'end', x => nextPhase(x))
 
   const bottomCount = Math.max(0, me.mull - 1)
-  const endTurn = () => act('Fine turno', true, x => {
-    const a = x.active; let g = 0
-    while (x.active === a && !x.ask && g++ < 12) { if (x.phase === 'combat' && x.declared) resolveCombat(x); nextPhase(x) }
-  })
+  const endTurn = () => act('Fine turno', true, x => { x.fin = x.active; if (x.phase === 'combat' && !x.declared) for (const p of x.seats[x.active].bf) delete p.atk; nextPhase(x) })
+  /* one main button, also on the space bar */
+  const busy = !!t.ask || !!t.stack?.length
+  const blockSeat = waitingBlock.find(i => ctl(i))
+  const mainAct: { l: string; go: () => void } | null = !t.started || W !== null || t.ask ? null
+    : t.prio != null ? (ctl(t.prio) ? { l: 'Passa', go: () => act('Passa', true, x => pass(x, x.prio!)) } : null)
+    : busy ? null
+    : blockSeat !== undefined ? { l: t.seats[blockSeat].bf.some(p => p.blk !== undefined) ? 'Conferma blocchi' : 'Non bloccare', go: () => act('Blocchi pronti', false, x => { x.seats[blockSeat].ready = true }) }
+    : !humanTurn || !ctl(t.active) || t.fin === t.active || !/main|combat|end/.test(t.phase) ? null
+    : t.phase === 'combat' && t.declared ? (waitingBlock.length ? null : { l: 'Risolvi danni', go: () => act('Risolvi combattimento', false, x => resolveCombat(x)) })
+    : t.phase === 'combat' && attackers.length ? { l: `Attacca (${attackers.length})`, go: () => act('Dichiara attacco', false, x => declareAttack(x)) }
+    : { l: 'Fine turno', go: endTurn }
+  primary.current = { go: mainAct?.go || null, next: canAdvance && !busy && t.phase !== 'end' ? () => advance() : null }
   const opp = opps.includes(oppSel) ? oppSel : opps[0]
   const lifeBars = t.seats.map((s, i) => ({ s, i })).filter(z => z.s.kind !== 'off')
   return (
@@ -655,11 +742,8 @@ function TableApp() {
             </ol>
             {(waitingBlock.length > 0 || (t.phase === 'combat' && !t.declared && humanTurn && ctl(t.active)) || t.undo || (!humanTurn && t.started)) && (
               <div className="flex w-full flex-wrap items-center gap-2 border-t border-white/5 pt-2 text-[13px]">
-                {t.phase === 'combat' && !t.declared && humanTurn && ctl(t.active) && <><span className="text-stone-400">Tocca una tua creatura e scegli chi attacca.</span>
-                  <button type="button" className={btnLine + ' h-8'} disabled={!!t.ask} onClick={() => act('Dichiara attacco', false, x => declareAttack(x))}><Swords className="h-4 w-4" />Dichiara attacco ({attackers.length})</button></>}
+                {t.phase === 'combat' && !t.declared && humanTurn && ctl(t.active) && <><span className="text-stone-400">Tocca una tua creatura e scegli chi attacca.</span></>}
                 {waitingBlock.length > 0 && <span className="text-sky-200">Bloccanti: {waitingBlock.map(i => t.seats[i].name).join(', ')}. Tocca una tua creatura stappata, poi l'attaccante.</span>}
-                {waitingBlock.filter(i => ctl(i)).map(i => <button key={i} type="button" className={btnLine + ' h-8'} onClick={() => act(`${t.seats[i].name}: blocchi pronti`, false, x => { x.seats[i].ready = true })}><Shield className="h-4 w-4" />Blocchi pronti</button>)}
-                {t.phase === 'combat' && t.declared && humanTurn && ctl(t.active) && <button type="button" className={btnGold + ' h-8'} disabled={waitingBlock.length > 0 || !!t.ask} onClick={() => act('Risolvi combattimento', false, x => resolveCombat(x))}><Sparkles className="h-4 w-4" />Risolvi danni</button>}
                 {!humanTurn && t.started && W === null && <>
                   <span className="text-stone-400">{t.seats[t.active].name} sta giocando…</span>
                   <button type="button" className={btnGhost + ' h-8'} onClick={() => setPaused(p => !p)}>{paused ? <Play className="h-4 w-4" /> : <Pause className="h-4 w-4" />}{paused ? 'Riprendi' : 'Pausa'}</button>
@@ -742,9 +826,10 @@ function TableApp() {
             {/* hand */}
             <div className="no-scrollbar overflow-x-auto px-2 pb-1 pt-6"><div className="mx-auto flex w-max items-end">
               {(youCtl || !online) ? me.hand.map((n, k) => {
+                const nth = me.hand.slice(0, k).filter(x => x === n).length
                 const c = card(n), on = (sel?.kind === 'hand' && sel.idx === k)
                 return (
-                  <div key={k + n} className={`relative shrink-0 transition-transform duration-150 ${k ? '-ml-10 sm:-ml-4' : ''} ${on ? '-translate-y-4 z-10' : 'hover:-translate-y-2 hover:z-10'}`}>
+                  <div key={n + '#' + nth} className={`wb-draw relative shrink-0 transition-transform duration-150 ${k ? '-ml-10 sm:-ml-4' : ''} ${on ? '-translate-y-4 z-10' : 'hover:-translate-y-2 hover:z-10'}`}>
                     {c && c.type !== 'land' && <span className="absolute -top-5 left-1/2 z-10 -translate-x-1/2 whitespace-nowrap rounded-sm bg-[#0D0F12] px-1 py-0.5 ring-1 ring-[#C89B3C]/60"><Cost c={c} size={12} /></span>}
                     <CardTile name={n} size="lg" images={images} selected={on} onClick={youCtl ? () => onHand(k) : undefined} />
                   </div>
@@ -760,14 +845,19 @@ function TableApp() {
             <span className="text-[12px] text-stone-500">{me.landPlayed ? 'terra giocata' : 'terra da giocare'}</span>
             <div className="ml-auto flex items-center gap-2">
               <button type="button" className="grid h-10 w-10 place-items-center rounded-md border border-white/10 text-stone-300 hover:bg-white/5 disabled:opacity-30" disabled={!canUndo} onClick={undo} title="Annulla ultima azione (Ctrl+Z)" aria-label="Annulla ultima azione"><Undo2 className="h-4 w-4" /></button>
-              {canAdvance && t.phase !== 'end' && <button type="button" className={btnLine + ' h-10'} onClick={advance}><SkipForward className="h-4 w-4" />{PH_IT[PH[PH.indexOf(t.phase) + 1]]}</button>}
-              <button type="button" className={btnGold + ' h-10 px-4 text-[15px]'} disabled={!(t.started && humanTurn && ctl(t.active) && W === null && !(t.phase === 'combat' && t.declared && waitingBlock.length) && !t.ask)} onClick={endTurn}>Fine turno<ChevronRight className="h-4 w-4" /></button>
+              {canAdvance && !busy && t.fin !== t.active && t.phase !== 'end' && <button type="button" className={btnLine + ' h-10'} onClick={advance}><SkipForward className="h-4 w-4" />{PH_IT[PH[PH.indexOf(t.phase) + 1]]}</button>}
+{t.prio != null && ctl(t.prio) && <button type="button" className={btnLine + ' h-10'} onClick={() => act('Passa per tutto il turno', true, x => pass(x, x.prio!, true))}>Passa tutto il turno</button>}
+              <button type="button" className={btnGold + ' h-10 whitespace-nowrap px-4 text-[15px]'} disabled={!mainAct} onClick={mainAct?.go}>{mainAct?.l || (humanTurn ? 'Attendi' : `Turno di ${t.seats[t.active].name}`)}<kbd className="hidden rounded border border-black/25 px-1 text-[10px] font-semibold sm:inline">spazio</kbd></button>
             </div>
           </div>
         </main>
 
         {logOpen && <LogPanel t={t} />}
       </div>
+
+      <Spotlight t={t} images={images} />
+      <Reader images={images} />
+      <div key={`${t.turn}.${t.active}`} className="wb-turn pointer-events-none fixed inset-x-0 top-1/3 z-40 border-y border-[#C89B3C]/50 bg-[#0D0F12]/90 py-3 text-center font-display text-[24px] font-bold text-stone-50">{t.active === view ? 'Il tuo turno' : `Turno di ${t.seats[t.active].name}`}</div>
 
       {/* a choice owed to a card effect */}
       {t.ask && ctl(t.ask.i) && <div className="fixed inset-0 z-50 grid place-items-center bg-black/60 p-4"><div className={`${panel} flex max-h-[80vh] w-full max-w-md flex-col gap-2 !bg-[#181B20] p-4`}>
@@ -890,7 +980,7 @@ function OppBoard({ t, i, images, sel, onPerm, ctl, act, me, onZone, onExpand }:
     <section className={`${panel} flex flex-col gap-2 p-2 sm:p-3 ${s.lost ? 'opacity-50' : ''}`} style={{ boxShadow: `inset 0 2px 0 ${SEATC[i]}` }}>
       <SeatHeader t={t} i={i} ctl={ctl} onAct={act} onExpand={onExpand} you={false} me={me} />
       <div className="relative flex items-center justify-center">
-        <div className="no-scrollbar flex overflow-x-auto">{s.hand.map((_, k) => <div key={k} className={k ? '-ml-7' : ''}><CardBack w={50} /></div>)}</div>
+        <div className="no-scrollbar flex overflow-x-auto">{s.hand.map((_, k) => <div key={k} className={`wb-draw ${k ? '-ml-7' : ''}`}><CardBack w={50} /></div>)}</div>
         <span className="ml-2 rounded-sm bg-[#0D0F12] px-1.5 text-[12.5px] font-semibold text-stone-200 ring-1 ring-white/10">{s.hand.length} carte</span>
       </div>
       <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] gap-2">
